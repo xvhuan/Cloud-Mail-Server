@@ -1,3 +1,5 @@
+import { getWsUser } from '../websocket/auth';
+import domainUtils from '../utils/domain-uitls';
 import KvConst from '../const/kv-const';
 import settingEntity from '../entity/setting';
 import orm from '../entity/orm';
@@ -101,7 +103,7 @@ const settingService = {
 
 		let setting = await c.env.kv.get(KvConst.SETTING, { type: 'json' });
 
-		if (!setting) {
+		if (setting?.blackSubject === undefined) {
 			const dbSetting = await orm(c).select().from(settingEntity).get();
 			if (!dbSetting) {
 				throw new BizError('数据库未初始化 Database not initialized.');
@@ -115,20 +117,13 @@ const settingService = {
 		c.env.domain = activeDomainList;
 
 
-		let linuxdoSwitch = c.env.linuxdo_switch;
-
-		if (typeof linuxdoSwitch === 'string' && linuxdoSwitch === 'true') {
-			linuxdoSwitch = true
-		} else if (linuxdoSwitch === true) {
-			linuxdoSwitch = true
-		} else {
-			linuxdoSwitch = false
-		}
-
-		setting.linuxdoClientId = c.env.linuxdo_client_id;
+		if (setting.r2Domain === '/api/oss') setting.r2Domain = '';
+		setting.linuxdoClientId ||= c.env.linuxdo_client_id;
+		setting.linuxdoClientSecret ||= c.env.linuxdo_client_secret;
 		setting.linuxdoCallbackUrl = c.env.linuxdo_callback_url;
-		setting.linuxdoSwitch = linuxdoSwitch;
-
+		setting.linuxdoSwitch ??= c.env.linuxdo_switch ? 0 : 1;
+		setting.projectLink = c.env.project_link !== false;
+		setting.autoRefresh = setting.autoRefresh === 1 ? 1 : 2;
 		setting.emailPrefixFilter = setting.emailPrefixFilter.split(",").filter(Boolean);
 
 		c.set?.('setting', setting);
@@ -137,12 +132,18 @@ const settingService = {
 
 	async get(c, showSiteKey = false) {
 
-		const [settingRow, recordList] = await Promise.all([
-			await this.query(c),
+		const [raw, recordList] = await Promise.all([
+			this.query(c),
 			verifyRecordService.selectListByIP(c)
 		]);
 
 
+		const settingRow = structuredClone(raw);
+		for (const key of ['tgBotToken', 'linuxdoClientSecret', 'googleClientSecret', 'githubClientSecret', 'webhookSecret']) {
+			settingRow[key] = this.maskSecret(settingRow[key], 4);
+		}
+		settingRow.sendProvider = c.env.sendProvider || 'smtp';
+		settingRow.hasCfEmail = c.env.sendProvider === 'cloudflare' && !!c.env.cfEmailToken && !!c.env.cfAccountId;
 		if (!showSiteKey) {
 			settingRow.siteKey = settingRow.siteKey ? `${settingRow.siteKey.slice(0, 6)}******` : null;
 		}
@@ -173,6 +174,7 @@ const settingService = {
 
 		settingRow.regVerifyOpen = regVerifyOpen
 		settingRow.addVerifyOpen = addVerifyOpen
+		settingRow.loginVerifyOpen = recordList.some(row => row.type === verifyRecordType.LOGIN && row.count >= settingRow.loginVerifyCount);
 
 		settingRow.storageType = await r2Service.storageType(c);
 
@@ -181,6 +183,17 @@ const settingService = {
 
 	async set(c, params) {
 		const settingData = await this.query(c);
+		for (const key of ['tgBotToken', 'permanentToken', 'smtpAuthPass', 'linuxdoClientSecret', 'googleClientSecret', 'githubClientSecret', 'webhookSecret']) {
+			if (params[key] === null || params[key]?.endsWith('******')) delete params[key];
+		}
+		if (Array.isArray(params.aiCodeFilter)) params.aiCodeFilter = params.aiCodeFilter.join(',');
+		if (params.webhookUrl) {
+			const url = new URL(domainUtils.toOssDomain(params.webhookUrl));
+			if (!['http:', 'https:'].includes(url.protocol) || !isValidDomainName(url.hostname)) throw new BizError(t('notExistDomain'));
+			params.webhookUrl = url.href;
+		}
+		if (params.webhookRetry !== undefined) params.webhookRetry = Math.max(0, Math.min(5, Number(params.webhookRetry) || 0));
+		if (params.loginVerifyCount !== undefined && (!Number.isSafeInteger(params.loginVerifyCount) || params.loginVerifyCount < 1)) params.loginVerifyCount = 1;
 		let resendTokens = { ...settingData.resendTokens, ...params.resendTokens };
 		Object.keys(resendTokens).forEach(domain => {
 			if (!resendTokens[domain]) delete resendTokens[domain];
@@ -262,9 +275,19 @@ const settingService = {
 		return background;
 	},
 
+
+	async setBlacklist(c, params) {
+		const { blackSubject, blackContent, blackFrom  } = params
+		await orm(c).update(settingEntity).set({ blackSubject, blackContent, blackFrom }).run();
+		await this.refresh(c);
+		return this.get(c);
+	},
+
 	async websiteConfig(c) {
 
 		const settingRow = await this.get(c, true);
+		const jwt = c.req.header(constant.TOKEN_HEADER);
+		const token = settingRow.loginDomain === 1 && jwt?.includes('.') && await getWsUser(c.env, jwt);
 
 		return {
 			register: settingRow.register,
@@ -274,15 +297,17 @@ const settingService = {
 			autoRefresh: settingRow.autoRefresh,
 			addEmailVerify: settingRow.addEmailVerify,
 			registerVerify: settingRow.registerVerify,
+			loginVerify: settingRow.loginVerify,
 			send: settingRow.send,
 			r2Domain: settingRow.r2Domain,
 			siteKey: settingRow.siteKey,
 			background: settingRow.background,
 			loginOpacity: settingRow.loginOpacity,
-			domainList: settingRow.domainList,
+			domainList: settingRow.loginDomain === 1 && !token ? [] : settingRow.domainList,
 			regKey: settingRow.regKey,
 			regVerifyOpen: settingRow.regVerifyOpen,
 			addVerifyOpen: settingRow.addVerifyOpen,
+			loginVerifyOpen: settingRow.loginVerifyOpen,
 			noticeTitle: settingRow.noticeTitle,
 			noticeContent: settingRow.noticeContent,
 			noticeType: settingRow.noticeType,
@@ -295,9 +320,15 @@ const settingService = {
 			linuxdoClientId: settingRow.linuxdoClientId,
 			linuxdoCallbackUrl: settingRow.linuxdoCallbackUrl,
 			linuxdoSwitch: settingRow.linuxdoSwitch,
-			minEmailPrefix: settingRow.minEmailPrefix
+			githubClientId: settingRow.githubClientId,
+			githubSwitch: settingRow.githubSwitch,
+			googleClientId: settingRow.googleClientId,
+			googleSwitch: settingRow.googleSwitch,
+			minEmailPrefix: settingRow.minEmailPrefix,
+			projectLink: settingRow.projectLink
 		};
-	}
+	},
+
 };
 
 export default settingService;

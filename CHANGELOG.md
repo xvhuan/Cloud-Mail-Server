@@ -1,5 +1,14 @@
 # Changelog
 
+## 未发布
+
+- 同步 [maillab/cloud-mail](https://github.com/maillab/cloud-mail/tree/20662c510dc575c93c630cbf4fbff8264d4aaa0f) 的邮件搜索、高亮、多选、语言与主题切换、抄送、密送和分别发送。
+- 新增加号别名收件、黑名单、本地验证码提取、按用户转发、Webhook、定时清理和可选同步删除。
+- 支持 Node WebSocket 新邮件推送、断线轮询、按时区缓存统计，以及 Resend 和 Cloudflare 可选出站通道。
+- 支持 GitHub、Google、LinuxDo 登录配置、登录验证、首次创建管理员和修改密码后退出其他设备。
+- 修复并发登录、邀请码并发使用、角色权限、收藏归属、多附件入库和邮件内容过滤问题。
+- 升级后需重新设置转发规则，详见[部署说明](./deploy/README.md)。
+
 ## 2026-04-06
 
 本次为 GitHub 发布整理版，已同步最近两个月的主要可用更新，并补齐发布文档与脱敏处理。

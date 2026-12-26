@@ -10,8 +10,8 @@
       </el-checkbox>
       <div class="header-left" :style="'padding-left:' + actionLeft">
 
-        <slot name="first"></slot>
         <Icon class="icon reload" icon="ion:reload" width="18" height="18" @click="refresh"/>
+        <slot name="first"></slot>
         <Icon v-perm="'email:delete'" class="icon delete" icon="uiw:delete" width="16" height="16"
               v-if="getSelectedMailsIds().length > 0"
               @click="handleDelete"/>
@@ -38,16 +38,17 @@
                         :key="keyCount"
         >
           <template #default="{ data: item, index }" >
-            <div :class="'email-row ' + props.type"
+            <div :class="['email-row', props.type, { 'right-checked': item.rightChecked }]"
                  :data-checked="item.checked"
                  @click="jumpDetails(item)"
                  v-if="!item.expand"
                  :key="item.emailId"
                  @contextmenu="handleContextmenu($event, item)"
-                 :style="item.rightChecked ? 'background: #FDF6EC' : ''"
             >
               <el-checkbox :class=" props.type === 'all-email' ? 'all-email-checkbox' : 'checkbox'"
-                           v-model="item.checked" @click.stop></el-checkbox>
+                           v-model="item.checked"
+                           :disabled="!item.checked && isSelectMax"
+                           @click.stop></el-checkbox>
               <div @click.stop="starChange(item)" class="pc-star" v-if="showStar">
                 <Icon v-if="item.isStar" icon="fluent-color:star-16" width="20" height="20"/>
                 <Icon v-else icon="solar:star-line-duotone" width="18" height="18"/>
@@ -57,10 +58,10 @@
 
                 <div class="email-sender" :style=" (showStatus ? 'gap: 10px;' : '') + ((item.unread === EmailUnreadEnum.UNREAD && showUnread)  ? 'font-weight: bold' : '')">
                   <div class="email-status" v-if="showStatus">
-                    <el-tooltip effect="dark" :content="item.statusIcon.content">
+                    <el-tooltip v-if="item.statusIcon" effect="dark" :content="item.statusIcon.content">
                       <Icon :icon="item.statusIcon.icon" :style="`color: ${item.statusIcon.color}`" width="20" height="20"/>
                     </el-tooltip>
-                    <div class="del-status" v-if="item.isDel">
+                    <div class="del-status" v-if="item.isDel && item.status !== 6">
                       <el-tooltip effect="dark" :content="item.isDelContent">
                         <Icon class="icon" icon="mdi:email-remove" width="20" height="20"/>
                       </el-tooltip>
@@ -70,7 +71,7 @@
                   <span class="name">
                     <span>
                       <div class="unread" v-if="isMobile && (item.unread === EmailUnreadEnum.UNREAD && showUnread) "/>
-                      <slot name="name" :email="item"> {{ item.name }}</slot>
+                      <slot name="name" :email="item"><span v-html="item.nameHtml"></span></slot>
                     </span>
                     <span>
                       <Icon v-if="item.isStar" icon="fluent-color:star-16" width="18" height="18"/>
@@ -82,24 +83,27 @@
                   <div class="email-text">
                     <span class="email-subject" :style="(item.unread === EmailUnreadEnum.UNREAD && showUnread)  ? 'font-weight: bold' : ''">
                       <div class="unread" v-if="!isMobile && (item.unread === EmailUnreadEnum.UNREAD && showUnread) "/>
-                      <slot name="subject" :email="item" >
-                        {{ item.subject || '\u200B' }}
-                      </slot>
+                      <span v-if="item.code" class="code-tag" @click.stop="copyCode(item.code)">[{{ t('codeLabel') }}{{ item.code }}]</span>
+                      <span class="subject-text">
+                        <slot name="subject" :email="item" >
+                          <span v-html="item.subjectHtml"></span>
+                        </slot>
+                      </span>
                     </span>
-                    <span class="email-content">{{ item.formatText || '\u200B' }}</span>
+                    <span class="email-content" v-html="item.listHtml"></span>
                   </div>
                   <div class="user-info" v-if="showUserInfo">
                     <div class="user">
                       <span>
                         <Icon icon="mynaui:user" width="20" height="20"/>
                       </span>
-                      <span>{{ item.userEmail }}</span>
+                      <span v-html="item.userEmailHtml"></span>
                     </div>
                     <div class="account">
                       <span>
                         <Icon icon="mdi-light:email" width="20" height="20"/>
                       </span>
-                      <span>{{ item.type === 0 ? item.toEmail : item.sendEmail }}</span>
+                      <span v-html="item.accountEmailHtml"></span>
                     </div>
                   </div>
                 </div>
@@ -135,7 +139,7 @@
                        :showUserInfo="showUserInfo"
                        :type="type"/>
       <div class="empty" v-if="noLoading && emailList.length === 0 && !loading">
-        <el-empty :image-size="isMobile ? 120 : null" :description="$t('noMessagesFound')"/>
+        <el-empty :image-size="isMobile ? 120 : null" :description="$t(highlightText ? 'noSearchMatches' : 'noMessagesFound')"/>
       </div>
     </div>
     <el-dropdown
@@ -152,6 +156,14 @@
     >
       <template #dropdown>
         <el-dropdown-menu>
+          <el-dropdown-item v-if="rightClickEmail.code" @click="copyCode(rightClickEmail.code)" >
+            <template #default>
+              <div class="right-dropdown-item">
+                <Icon icon="fluent-color:clipboard-24" width="20" height="20" />
+                <span>{{t('copyCode')}}</span>
+              </div>
+            </template>
+          </el-dropdown-item>
           <el-dropdown-item v-if="['email'].includes(props.type)" @click="emailRead(rightClickEmail.emailId)" >
             <template #default>
               <div class="right-dropdown-item">
@@ -163,7 +175,7 @@
           <el-dropdown-item v-if="['email','star'].includes(props.type)" @click="openReply(rightClickEmail)">
             <template #default>
               <div class="right-dropdown-item">
-                <Icon icon="la:reply" width="20" height="20"  />
+                <Icon icon="fluent-mdl2:reply" width="19" height="19"  />
                 <span>{{t('reply')}}</span>
               </div>
             </template>
@@ -283,10 +295,15 @@ const props = defineProps({
   showUnread: {
     type: Boolean,
     default: false
+  },
+  highlightText: {
+    type: String,
+    default: ''
   }
 })
 
-const emit = defineEmits(['jump', 'refresh-before', 'delete-draft', 'right-search'])
+const emit = defineEmits(['jump', 'refresh-before', 'refresh-success', 'delete-draft', 'right-search'])
+
 const {t} = useI18n()
 const settingStore = useSettingStore()
 const uiStore = useUiStore();
@@ -304,6 +321,8 @@ const firstLoad = ref(true)
 let scrollTop = 0
 const latestEmail = ref(null)
 const scrollbarRef = ref(null)
+// iPad can report a Mac platform when requesting desktop websites.
+const isMacOS = /Mac/.test(navigator.platform) && navigator.maxTouchPoints <= 1
 let reqLock = false
 let isMobile = ref(innerWidth < 1367)
 let skeletonRows = 0
@@ -313,7 +332,9 @@ const dropdownRef = ref(null);
 const dropdownCloseLock = ref(false);
 const dropdownShow = ref(false);
 const rightClickEmail = ref({});
+const MAX_SELECT_COUNT = 95;
 const checkedEmailCount = ref(0);
+const isSelectMax = computed(() => checkedEmailCount.value >= MAX_SELECT_COUNT);
 let timer = null
 const handleResize = () => {
   isMobile.value = innerWidth < 1367
@@ -383,7 +404,7 @@ function onScroll(e) {
 }
 
 const { arrivedState } = useScroll(scrollbarRef, {
-  offset: { bottom: 1200 }
+  offset: { bottom: isMobile.value ? 2200 : 1500 }
 })
 
 
@@ -479,11 +500,15 @@ watch(() => emailStore.addStarEmailId, () => {
 })
 
 function openReply(email) {
-  uiStore.writerRef.openReply(email)
+  const fullEmail = emailStore.detailMap[email.emailId]
+  if (!fullEmail) return
+  uiStore.writerRef.openReply(fullEmail)
 }
 
 function openForward(email) {
-  uiStore.writerRef.openForward(email)
+  const fullEmail = emailStore.detailMap[email.emailId]
+  if (!fullEmail) return
+  uiStore.writerRef.openForward(fullEmail)
 }
 
 function visibleChange(e) {
@@ -522,10 +547,16 @@ const handleContextmenu = (event, email) => {
 
 function updateHasScrollbar() {
   nextTick(() => {
+
+    if (isMacOS) {
+      timePaddingRight.value = '15px'
+      return
+    }
+
     const doc = document.querySelector('.virtual');
     if (doc) {
       if (doc.scrollHeight > doc.clientHeight) {
-        timePaddingRight.value = '5px';
+        timePaddingRight.value = '6px';
       } else {
         timePaddingRight.value = '15px'
       }
@@ -542,37 +573,6 @@ function getSkeletonRows() {
 const accountShow = computed(() => {
   return uiStore.accountShow && settingStore.settings.manyEmail === 0
 })
-
-function htmlToText(email) {
-  if (email.content) {
-
-    const tempDiv = document.createElement('div');
-
-    tempDiv.innerHTML = email.content.replace(
-        /<(img|iframe|object|embed|video|audio|source|link)[^>]*>/gi, ''
-    );
-
-    const scriptsAndStyles = tempDiv.querySelectorAll('script, style, title');
-    scriptsAndStyles.forEach(el => el.remove());
-    let text = tempDiv.textContent || tempDiv.innerText || '';
-    text = text.replace(/\s+/g, ' ').trim();
-    return cleanSpace(text)
-  }
-
-  if (email.text) {
-    return cleanSpace(email.text)
-  } else {
-    return ''
-  }
-
-}
-
-function cleanSpace(text) {
-  return text
-      .replace(/[\u200B-\u200F\uFEFF\u034F\u200B-\u200F\u00A0\u3000\u00AD]/g, '')// 移除零宽空格
-      .replace(/\s+/g, ' ')                   // 多空白合并成一个空格
-      .trim();
-}
 
 function starChange(email) {
 
@@ -659,6 +659,24 @@ function handleSearch(type, value) {
   emit('right-search', type, value);
 }
 
+async function copyCode(code) {
+  try {
+    await navigator.clipboard.writeText(code);
+    ElMessage({
+      message: t('copySuccessMsg'),
+      type: 'success',
+      plain: true
+    })
+  } catch (err) {
+    console.error(`${t('copyFailMsg')}:`, err);
+    ElMessage({
+      message: t('copyFailMsg'),
+      type: 'error',
+      plain: true
+    })
+  }
+}
+
 function handleDelete() {
   ElMessageBox.confirm(t('delEmailsConfirm'), {
     confirmButtonText: t('confirm'),
@@ -710,8 +728,7 @@ function addItem(email) {
     return false;
   }
 
-  email.formatText = htmlToText(email);
-  email.formatCreateTime = fromNow(email.createTime);
+  email.formatCreateTime = fromNow(email.formatCreateTime);
 
   if (props.timeSort) {
     if (noLoading.value) {
@@ -749,7 +766,19 @@ function addItem(email) {
 }
 
 function handleCheckAllChange(val) {
-  emailList.forEach(item => item.checked = val);
+  if (val) {
+    let count = 0;
+    emailList.forEach(item => {
+      if (count < MAX_SELECT_COUNT) {
+        item.checked = true;
+        count++;
+      } else {
+        item.checked = false;
+      }
+    });
+  } else {
+    emailList.forEach(item => item.checked = false);
+  }
   isIndeterminate.value = false;
 }
 
@@ -765,8 +794,16 @@ function getSelectedDraftsIds() {
 function updateCheckStatus() {
   const checkedCount = emailList.filter(item => item.checked).length;
   checkedEmailCount.value = checkedCount;
-  checkAll.value = checkedCount === emailList.length;
-  isIndeterminate.value = checkedCount > 0 && checkedCount < emailList.length;
+  const atMax = checkedCount >= MAX_SELECT_COUNT;
+  checkAll.value = emailList.length > 0 && (checkedCount === emailList.length || atMax);
+  isIndeterminate.value = checkedCount > 0 && !checkAll.value;
+}
+
+function toggleRowChecked(email) {
+  if (!email.checked && isSelectMax.value) {
+    return
+  }
+  email.checked = !email.checked
 }
 
 function jumpDetails(email) {
@@ -782,13 +819,19 @@ function jumpDetails(email) {
       return
     }
   }
+
+  if (checkedEmailCount.value > 0) {
+    toggleRowChecked(email)
+    return
+  }
+
   emit('jump', email)
 }
 
 
 function getEmailList(refresh = false) {
 
-  if (reqLock) return;
+  if (reqLock) return Promise.resolve(false);
 
   let emailId = emailList.length > 0 ? emailList.at(-1).emailId : 0;
 
@@ -798,7 +841,7 @@ function getEmailList(refresh = false) {
 
     if (loading.value || noLoading.value) {
       reqLock = false
-      return
+      return Promise.resolve(false)
     }
 
   } else {
@@ -819,7 +862,7 @@ function getEmailList(refresh = false) {
     includeLatest: refresh || emailList.length === 0
   };
 
-  props.getEmailList(emailId, queryParam.size, requestMeta).then(async data => {
+  return props.getEmailList(emailId, queryParam.size, requestMeta).then(async data => {
     let end = Date.now();
     let duration = end - start;
     if (duration < 300 && !emailId) {
@@ -837,9 +880,7 @@ function getEmailList(refresh = false) {
       emailList.length = 0
     }
 
-    if (data.latestEmail !== undefined) {
-      latestEmail.value = data.latestEmail
-    }
+    if (data.latestEmail) latestEmail.value = data.latestEmail
 
     handleList(list);
     emailList.push(...list);
@@ -851,6 +892,7 @@ function getEmailList(refresh = false) {
     if (typeof data.total === 'number') {
       total.value = data.total;
     }
+    return true;
   }).finally(() => {
     loading.value = false
     reqLock = false
@@ -859,7 +901,6 @@ function getEmailList(refresh = false) {
 
 function handleList(list) {
   list.forEach(email => {
-    email.formatText = htmlToText(email)
     email.formatCreateTime = fromNow(email.createTime);
     email.test = t('received')
     const statusIconMap = {
@@ -870,6 +911,7 @@ function handleList(list) {
       8: { icon: 'bi:send-x-fill',         color: '#F56C6C', content: t('bounced') },
       4: { icon: 'bi:send-exclamation-fill', color: '#FBBD08', content: t('complained') },
       5: { icon: 'bi:send-arrow-up-fill',  color: '#FBBD08', content: t('delayed') },
+      6: { icon: 'mdi:email-lock', color: '#909399', content: t('saving') },
       7: { icon: 'ic:round-mark-email-read', color: '#FBBD08', content: t('noRecipient') },
     };
 
@@ -877,15 +919,32 @@ function handleList(list) {
       email.isDelContent = t('selectDeleted');
     }
     email.statusIcon = statusIconMap[email.status];
+    applyHighlight(email);
   })
 }
+
+function applyHighlight(email) {
+  email.nameHtml = renderHighlight(email.name);
+  email.subjectHtml = renderHighlight(email.subject);
+  email.listHtml = renderHighlight(email.listText || email.text);
+  email.userEmailHtml = renderHighlight(email.userEmail);
+  email.accountEmailHtml = renderHighlight(email.type === 0 ? email.toEmail : email.sendEmail);
+}
+
+watch(() => props.highlightText, () => {
+  emailList.forEach(applyHighlight);
+})
 
 function refresh() {
   emit('refresh-before')
   if (props.skeleton) {
     scrollbarRef.value.setScrollTop(0)
   }
-  refreshList()
+  checkAll.value = false;
+  isIndeterminate.value = false;
+  getEmailList(true).then(ok => {
+    if (ok) emit('refresh-success')
+  }).catch(() => {})
 }
 
 function refreshList() {
@@ -898,8 +957,42 @@ function loadData() {
   getEmailList()
 }
 
+
+function escapeHtml(value) {
+  return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+}
+
+function renderHighlight(value) {
+  const text = value == null ? '' : String(value)
+  if (!text) return '\u200B'
+  const keyword = props.highlightText?.trim()
+  if (!keyword) return escapeHtml(text)
+  const pattern = new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  let html = ''
+  let lastIndex = 0
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0
+    html += escapeHtml(text.slice(lastIndex, index))
+    html += `<mark class="search-hit">${escapeHtml(match[0])}</mark>`
+    lastIndex = index + match[0].length
+  }
+  html += escapeHtml(text.slice(lastIndex))
+  return html
+}
+
 </script>
 <style lang="scss" scoped>
+:deep(.search-hit) {
+  background-color: var(--search-hit-background);
+  color: inherit;
+  padding: 0;
+  border-radius: 2px;
+}
+
 
 .email-container {
   display: grid;
@@ -1155,12 +1248,35 @@ function loadData() {
       }
 
       .email-subject {
+        display: flex;
+        align-items: center;
+        gap: 6px;
         overflow: hidden;
         white-space: nowrap;
-        text-overflow: ellipsis;
+        min-width: 0;
         @media (min-width: 1367px) {
           padding-left: 5px;
         }
+      }
+
+      .code-tag {
+        flex: 0 0 auto;
+        max-width: 170px;
+        height: 20px;
+        line-height: 20px;
+        font-size: 14px;
+        color: var(--el-text-color-primary);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        cursor: pointer;
+      }
+
+      .subject-text {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        min-width: 0;
       }
 
       .email-content {
@@ -1201,9 +1317,17 @@ function loadData() {
     z-index: 0;
   }
 
-  /*&[data-checked="true"] {
-    background-color: #c2dbff;
-  }*/
+  &.right-checked,
+  &.right-checked:hover {
+    background-color: var(--email-right-click-background);
+  }
+
+  &[data-checked="true"],
+  &[data-checked="true"]:hover,
+  &.right-checked[data-checked="true"],
+  &.right-checked[data-checked="true"]:hover {
+    background-color: var(--email-hover-background);
+  }
 }
 
 
@@ -1274,6 +1398,10 @@ function loadData() {
   .icon {
     font-size: 18px;
     cursor: pointer;
+  }
+
+  .reload {
+    margin-left: 2px;
   }
 
   .more-icon {

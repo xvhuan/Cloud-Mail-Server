@@ -1,5 +1,22 @@
 # Cloud Mail Docker 部署（PG/Redis 走容器内网）
 
+## 升级与转发规则
+
+1. 备份 PostgreSQL、Redis、对象存储及现有 `.env`。升级使用原来的数据卷和密钥，不要用示例文件覆盖 `.env`。
+2. 在 `deploy` 目录执行 `./deploy.sh`。初始化步骤会补齐数据列和索引，刷新设置缓存。直接运行 Node 时，先使用 `AUTO_INIT=true` 启动一次。
+3. 旧转发规则保存在原有列中，不再参与匹配。进入「系统设置 → 转发规则」，填写用户的登录邮箱并保存，或明确选择全部转发。规则同时影响外部来信和站内信的邮件转发、Telegram 和 Webhook。新规则为空时不转发。
+4. 反向代理需将同源 `/realtime` 的 WebSocket Upgrade 请求转给 Web 服务，并保留 Host。推送连接断开后，客户端每 10 秒检查新邮件，恢复连接后停止轮询。实时推送仅覆盖当前 Node 进程的连接。
+
+## 可选设置
+
+- `SEND_PROVIDER=smtp`：网页发信默认直连 MX。改为 `resend` 后在邮件设置中为发件域名填写 Token；改为 `cloudflare` 后提供 `CF_ACCOUNT_ID` 和 `CF_EMAIL_TOKEN`。SMTP 客户端提交和原始 MIME 转发仍走 SMTP。
+- `ADMIN_PASSWORD`：仅在初始化时为不存在的 `ADMIN` 创建管理员和主邮箱，不重置已有密码。创建后可清空。
+- `ANALYSIS_CACHE=true`：按时区缓存统计数据一小时。设置 `PROJECT_LINK=false` 隐藏登录页项目链接。
+- LinuxDo、GitHub、Google 登录可在系统设置中配置，默认回调为站点的 `/login`。已有 LinuxDo 环境变量可继续使用。
+- 验证码识别仅在本机处理主题和正文。识别规则可以指定发件地址或域名。
+- Webhook 会发送邮件正文和识别出的验证码。开启前请核对目标地址及转发范围。
+- 同步删除默认关闭，开启后删除不再保留软删除记录。自动清理的保留天数为 0 时不启用；按用户排除时填写登录邮箱，任务执行时间沿用 `CRON_EXPR`。
+
 本方案特点：
 
 - 前后端一体：`mail-vue` 在构建 `cloud-mail-server` 镜像时自动打包
@@ -87,7 +104,7 @@ docker compose logs -f cloud-mail-server
 - `b.com -> mail.example.com`
 
 3. 出站 25 端口
-- 服务器必须允许 **出站 TCP 25**（发件走 SMTP 直连目标 MX）
+- 使用 SMTP 直投或中继时需要允许 **出站 TCP 25**。
 
 4. 如果把本程序当作其他系统的 SMTP 提交服务器
 - 监听端口默认仍是 `25`

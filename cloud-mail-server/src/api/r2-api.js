@@ -1,3 +1,4 @@
+import { publicFileHeaders } from '../utils/att-headers';
 import r2Service from '../service/r2-service';
 import app from '../hono/hono';
 
@@ -8,11 +9,7 @@ app.get('/oss/*', async (c) => {
 		return c.text('Not Found', 404);
 	}
 	return new Response(obj.body, {
-		headers: {
-			'Content-Type': obj.httpMetadata?.contentType || 'application/octet-stream',
-			'Content-Disposition': obj.httpMetadata?.contentDisposition || null,
-			'Cache-Control': obj.httpMetadata?.cacheControl || null
-		}
+		headers: publicFileHeaders(obj.httpMetadata)
 	});
 });
 

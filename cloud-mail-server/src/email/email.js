@@ -10,6 +10,9 @@ import emailUtils from '../utils/email-utils';
 import roleService from '../service/role-service';
 import userService from '../service/user-service';
 import telegramService from '../service/telegram-service';
+import { extractCode } from '../service/code-service';
+import webhookService from '../service/webhook-service';
+
 
 export async function email(message, env, ctx) {
 
@@ -21,10 +24,19 @@ export async function email(message, env, ctx) {
 			tgBotStatus,
 			forwardStatus,
 			forwardEmail,
+			webhookStatus,
+			webhookUrl,
+			webhookRetry,
+			webhookSecret,
 			ruleEmail,
 			ruleType,
 			r2Domain,
-			noRecipient
+			noRecipient,
+			blackSubject,
+			blackContent,
+			blackFrom,
+			aiCode,
+			aiCodeFilter
 		} = await settingService.query({ env });
 
 		if (receive === settingConst.receive.CLOSE) {
@@ -32,19 +44,23 @@ export async function email(message, env, ctx) {
 			return;
 		}
 
+		const email = await PostalMime.parse(await new Response(message.raw).arrayBuffer());
 
-		const reader = message.raw.getReader();
-		let content = '';
+		const blockFlag = checkBlock(blackSubject, blackContent, blackFrom, email);
 
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			content += new TextDecoder().decode(value);
+		if (blockFlag) {
+			message.setReject('Message rejected');
+			return;
 		}
 
-		const email = await PostalMime.parse(content);
+		let account = await accountService.selectByEmailIncludeDel({ env: env }, message.to);
 
-		const account = await accountService.selectByEmailIncludeDel({ env: env }, message.to);
+		if (!account) {
+			const baseEmail = emailUtils.getBaseEmail(message.to);
+			if (baseEmail && baseEmail !== message.to) {
+				account = await accountService.selectByEmailIncludeDel({ env: env }, baseEmail);
+			}
+		}
 
 		if (!account && noRecipient === settingConst.noRecipient.CLOSE) {
 			message.setReject('Recipient not found');
@@ -78,19 +94,23 @@ export async function email(message, env, ctx) {
 			email.to = [{ address: message.to, name: emailUtils.getName(message.to)}]
 		}
 
-		const toName = email.to.find(item => item.address === message.to)?.name || '';
+		const toName = email.to?.find(item => item.address === message.to)?.name || '';
+		const code = extractCode(email, { aiCode, aiCodeFilter });
+		const fromAddress = email.from?.address || '';
 
 		const params = {
 			toEmail: message.to,
 			toName: toName,
-			sendEmail: email.from.address,
-			name: email.from.name || emailUtils.getName(email.from.address),
+			sendEmail: fromAddress,
+			name: email.from?.name || emailUtils.getName(fromAddress),
+			senderEmail: message.from || '',
 			subject: email.subject,
+			code,
 			content: email.html,
 			text: email.text,
 			cc: email.cc ? JSON.stringify(email.cc) : '[]',
 			bcc: email.bcc ? JSON.stringify(email.bcc) : '[]',
-			recipient: JSON.stringify(email.to),
+			recipient: JSON.stringify(email.to || []),
 			inReplyTo: email.inReplyTo,
 			relation: email.references,
 			messageId: email.messageId,
@@ -131,15 +151,16 @@ export async function email(message, env, ctx) {
 
 		emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
 
+		// 有账号才推个人收件箱；无人收件（无 account / userId=0）只推全部邮件。
+		env.notifyMail?.(emailRow);
 
 		if (ruleType === settingConst.ruleType.RULE) {
-
-			const emails = ruleEmail.split(',');
-
-			if (!emails.includes(message.to)) {
+			if (!emailService.matchForwardRule({
+				ruleEmail,
+				userEmail: userRow?.email
+			})) {
 				return;
 			}
-
 		}
 
 		//转发到TG
@@ -164,8 +185,41 @@ export async function email(message, env, ctx) {
 
 		}
 
+		//转发到 Webhook
+		if (webhookStatus === settingConst.webhookStatus.OPEN && webhookUrl) {
+			await webhookService.sendEmail({ env }, emailRow, webhookUrl, webhookRetry, webhookSecret);
+		}
+
 	} catch (e) {
 		console.error('邮件接收异常: ', e);
 		throw e
 	}
+}
+
+function checkBlock(blackSubjectStr, blackContentStr, blackFromStr, email) {
+
+	const blackFromList = blackFromStr ? blackFromStr.toLowerCase().split(',').map(value => value.trim()).filter(Boolean) : []
+	const blackContentList = blackContentStr ? blackContentStr.split(',').map(value => value.trim()).filter(Boolean) : []
+	const blackSubjectList = blackSubjectStr ? blackSubjectStr.split(',').map(value => value.trim()).filter(Boolean) : []
+
+	for (const blackSubject of blackSubjectList) {
+		if (email.subject?.includes(blackSubject)) {
+			return true
+		}
+	}
+
+	for (const blackContent of blackContentList) {
+		if (email.html?.includes(blackContent) || email.text?.includes(blackContent)) {
+			return true
+		}
+	}
+
+	for (const blackFrom of blackFromList) {
+		if (email.from?.address?.toLowerCase() === blackFrom || emailUtils.getDomain(email.from?.address || '').toLowerCase() === blackFrom) {
+			return true
+		}
+	}
+
+	return false
+
 }

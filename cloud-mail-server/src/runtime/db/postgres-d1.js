@@ -131,7 +131,7 @@ function patchInsertAutoIncrementNull(sql) {
 	const isAutoIdColumn = firstColumn === 'id' || firstColumn.endsWith('_id');
 	if (!isAutoIdColumn) return sql;
 
-	return sql.replace(/(\bvalues\s*\()\s*null(\s*,)/i, '$1DEFAULT$2');
+	return sql.replace(/(\bvalues\s*\(|\)\s*,\s*\()\s*null(\s*,)/gi, '$1DEFAULT$2');
 }
 
 class PostgresD1PreparedStatement {

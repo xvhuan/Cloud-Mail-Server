@@ -89,7 +89,8 @@ const routers = {
             menu: true
         }
     }, {
-        path: '/system-setting',
+        path: '/system-settings',
+        alias: '/system-setting',
         name: 'sys-setting',
         component: () => import('@/views/sys-setting/index.vue'),
         meta: {
@@ -119,7 +120,8 @@ const routers = {
         }
     }],
     'analysis:query': [{
-        path: '/analysis',
+        path: '/dashboard',
+        alias: '/analysis',
         name: 'analysis',
         component: () => import('@/views/analysis/index.vue'),
         meta: {

@@ -1,10 +1,8 @@
 import http from '@/axios/index.js';
 
-export function emailList(accountId, allReceive, emailId, timeSort, size, type, options = {}) {
-    const { includeTotal = true, includeLatest = true } = options;
-    return http.get('/email/list', {
-        params: {accountId, allReceive, emailId, timeSort, size, type, includeTotal, includeLatest}
-    })
+export function emailList(accountId, allReceive, emailId, timeSort, size, type, full, searchParams = {}, options = {}) {
+    const {type: searchType, text, startDate, endDate} = searchParams
+    return http.get('/email/list', {params: {...options, accountId, allReceive, emailId, timeSort, size, type, full, searchType, text, startDate, endDate}})
 }
 
 export function emailDelete(emailIds) {

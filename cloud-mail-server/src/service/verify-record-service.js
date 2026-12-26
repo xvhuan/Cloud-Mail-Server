@@ -16,6 +16,24 @@ const verifyRecordService = {
 		await orm(c).delete(verifyRecord).run();
 	},
 
+	async consumeLoginAttempt(c, limit) {
+		const ip = reqUtils.getIp(c);
+		const type = verifyRecordType.LOGIN;
+		const db = c.env.db;
+
+		// Reserve a free attempt atomically so concurrent requests share the same limit.
+		const [, , updated] = await db.batch([
+			db.prepare(`SELECT pg_advisory_xact_lock(hashtext(?))`).bind(`login:${ip}`),
+			db.prepare(`INSERT INTO verify_record (ip, type, count)
+				SELECT ?, ?, 0 WHERE NOT EXISTS (SELECT 1 FROM verify_record WHERE ip = ? AND type = ?)`)
+				.bind(ip, type, ip, type),
+			db.prepare(`UPDATE verify_record SET count = count + 1, update_time = CURRENT_TIMESTAMP
+				WHERE ip = ? AND type = ? AND count < ? RETURNING vr_id`)
+				.bind(ip, type, limit)
+		]);
+		return updated.results.length > 0;
+	},
+
 	async isOpenRegVerify(c, regVerifyCount) {
 
 		const ip = reqUtils.getIp(c)
@@ -64,7 +82,7 @@ const verifyRecordService = {
 		+ 1`, updateTime: now
 			}).where(and(eq(verifyRecord.ip, ip),eq(verifyRecord.type,verifyRecordType.REG))).returning().get();
 		} else {
-			return  orm(c).insert(verifyRecord).values({ip, type: verifyRecordType.REG}).returning().run();
+			return  orm(c).insert(verifyRecord).values({ip, type: verifyRecordType.REG}).returning().get();
 		}
 	},
 

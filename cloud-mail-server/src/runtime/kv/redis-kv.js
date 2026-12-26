@@ -82,6 +82,23 @@ class RedisKVNamespace {
 		await this.redis.set(finalKey, payload);
 	}
 
+	async updateJson(key, expirationTtl, update) {
+		const redisKey = this.keyOf(key);
+		const compareAndSet = `
+			local current = redis.call('GET', KEYS[1])
+			if (current or '') ~= ARGV[1] then return 0 end
+			redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+			return 1
+		`;
+		while (true) {
+			const raw = await this.redis.get(redisKey);
+			const next = update(unpackValue(unpackRaw(raw), 'json'));
+			if (!next) return;
+			const payload = packValue(JSON.stringify(next));
+			if (await this.redis.eval(compareAndSet, 1, redisKey, raw ?? '', payload, expirationTtl)) return;
+		}
+	}
+
 	async get(key, options = {}) {
 		const raw = await this.redis.get(this.keyOf(key));
 		const record = unpackRaw(raw);

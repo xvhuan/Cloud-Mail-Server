@@ -36,7 +36,7 @@
         </div>
         <el-table v-loading="pageLoading" :data="managedDomains" @selection-change="handleSelectionChange">
           <el-table-column type="selection" width="48"/>
-          <el-table-column :label="t('domain')" min-width="300">
+          <el-table-column :label="t('domain')" min-width="115">
             <template #default="{ row }">
               <el-input
                 v-if="row.editing"
@@ -47,7 +47,7 @@
               <span v-else>@{{ row.value }}</span>
             </template>
           </el-table-column>
-          <el-table-column :label="t('action')" width="220" fixed="right">
+          <el-table-column :label="t('action')" width="124" fixed="right">
             <template #default="{ row, $index }">
               <div class="row-actions">
                 <template v-if="row.editing">
@@ -300,6 +300,7 @@ loadDomains()
 }
 
 .panel {
+  min-width: 0;
   background: var(--el-bg-color);
   border-radius: 12px;
   padding: 16px;
@@ -323,11 +324,19 @@ loadDomains()
   }
 
   .page-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .page-header,
-  .list-header {
+  .row-actions :deep(.el-button + .el-button) {
+    margin-left: 0;
+  }
+
+  .row-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .page-header {
     align-items: flex-start;
     flex-direction: column;
   }

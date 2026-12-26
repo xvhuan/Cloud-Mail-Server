@@ -19,7 +19,7 @@ app.put('/role/set', async (c) => {
 	return c.json(result.ok());
 });
 
-app.get('/role/permTree', async (c) => {
+app.on('GET', ['/role/tree', '/role/permTree'], async (c) => {
 	const tree = await permService.tree(c);
 	return c.json(result.ok(tree));
 });

@@ -1,3 +1,4 @@
+import userService from '../../service/user-service';
 import settingService from '../../service/setting-service';
 
 const PERM_SEED_SQL = `
@@ -297,6 +298,37 @@ async function ensureSeedData(env) {
 
 async function ensureExistingColumns(env) {
 	const patchSqlList = [
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS login_verify INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS login_verify_count INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS black_subject TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS black_content TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS black_from TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS ai_code INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS sync_delete INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS ai_code_filter TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS linuxdo_client_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS linuxdo_client_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS linuxdo_switch INTEGER`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS github_client_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS github_client_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS github_switch INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS google_client_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS google_client_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS google_switch INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS auto_clean_days INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS auto_clean_exclude TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS webhook_url TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS webhook_status INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS webhook_retry INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS webhook_secret TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS forward_user_emails TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS forward_user_rule INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE email ADD COLUMN IF NOT EXISTS sender_email TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE email ADD COLUMN IF NOT EXISTS code TEXT NOT NULL DEFAULT ''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_oauth_provider_identity ON oauth (platform, oauth_user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_email_created ON email (create_time)`,
+		`CREATE INDEX IF NOT EXISTS idx_email_account_id ON email (account_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_star_email_id ON star (email_id)`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS permanent_token TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS smtp_require_auth INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS smtp_auth_user TEXT NOT NULL DEFAULT ''`,
@@ -331,6 +363,7 @@ export async function bootstrapDatabase(target) {
 
 	await ensureExistingColumns(env);
 	await ensureSeedData(env);
+	await userService.initAdmin(toContext(env));
 	await settingService.refresh(toContext(env));
 }
 

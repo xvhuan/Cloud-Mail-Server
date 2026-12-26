@@ -6,11 +6,13 @@
                :emailDelete="emailDelete"
                :star-add="starAdd"
                :star-cancel="starCancel"
-               :time-sort="params.timeSort"
                :email-read="emailRead"
                :show-unread="true"
+               :time-sort="params.timeSort"
+               :highlight-text="emailStore.searchParams.text"
                actionLeft="4px"
                @jump="jumpContent"
+               @refresh-success="onRefreshSuccess"
   >
     <template #first>
       <Icon class="icon" @click="changeTimeSort" icon="material-symbols-light:timer-arrow-down-outline"
@@ -29,116 +31,151 @@ import {useSettingStore} from "@/store/setting.js";
 import emailScroll from "@/components/email-scroll/index.vue"
 import {emailList, emailDelete, emailLatest, emailRead} from "@/request/email.js";
 import {starAdd, starCancel} from "@/request/star.js";
-import {defineOptions, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch} from "vue";
-import router from "@/router/index.js";
 import {Icon} from "@iconify/vue";
-import { useRoute } from 'vue-router'
-import { createAsyncPolling } from '@/utils/async-polling.js';
+import {reactive, defineOptions, onBeforeUnmount, onMounted, ref, watch} from "vue";
+import {sleep} from "@/utils/time-utils.js";
+import router from "@/router/index.js";
+import {
+  inboxWs,
+  isAutoRefreshEnabled,
+} from "@/websocket/client.js";
+
+const params = reactive({timeSort: 0})
+function changeTimeSort() {
+  params.timeSort = params.timeSort ? 0 : 1
+  scroll.value.refreshList()
+}
 
 defineOptions({
   name: 'email'
 })
 
-const route = useRoute();
 const emailStore = useEmailStore();
 const accountStore = useAccountStore();
 const settingStore = useSettingStore();
 const scroll = ref({})
-const params = reactive({
-  timeSort: 0,
-})
-function getPollingDelay() {
-  const autoRefresh = Number(settingStore.settings.autoRefresh);
-  return autoRefresh > 1 ? autoRefresh * 1000 : 3000;
-}
-
-const latestPolling = createAsyncPolling({
-  getDelay: getPollingDelay,
-  shouldRun() {
-    return route.name === 'email';
-  },
-  async onTick() {
-    const autoRefresh = Number(settingStore.settings.autoRefresh);
-    if (autoRefresh <= 1 || scroll.value.firstLoad) {
-      return;
-    }
-
-    const accountId = accountStore.currentAccountId;
-    const latestState = scroll.value.latestEmail;
-    const latestId = latestState?.emailId;
-    const allReceive = latestState?.allReceive;
-    const curTimeSort = params.timeSort;
-
-    if (latestId === undefined || accountId !== latestState?.reqAccountId) {
-      return;
-    }
-
-    const list = await emailLatest(latestId, accountId, allReceive);
-
-    if (accountId !== accountStore.currentAccountId || params.timeSort !== curTimeSort || allReceive !== accountStore.currentAccount.allReceive) {
-      return;
-    }
-
-    if (list.length === 0) {
-      return;
-    }
-
-    for (const email of list) {
-      email.reqAccountId = accountId;
-      email.allReceive = allReceive;
-
-      scroll.value.addItem(email)
-    }
-  },
-  onError(e) {
-    if (e.code === 401 || e.code === 403) {
-      settingStore.settings.autoRefresh = 0;
-    }
-    console.error(e)
-  }
-});
-
-function startLatestPolling() {
-  latestPolling.start();
-}
-
-function stopLatestPolling() {
-  latestPolling.stop();
-}
+const existIds = new Set();
+let pullTimer = null
 
 onMounted(() => {
   emailStore.emailScroll = scroll;
-  startLatestPolling();
+  // 收件箱实时：推送或重连后再拉 emailLatest
+  inboxWs.start({
+    isEnabled: () => isAutoRefreshEnabled(settingStore.settings.autoRefresh),
+    onMessage: onWsMessage,
+    onReconnect: () => schedulePullLatest(),
+  });
 })
 
-onActivated(() => {
-  startLatestPolling();
-})
-
-onDeactivated(() => {
-  stopLatestPolling();
-})
-
-onUnmounted(() => {
-  stopLatestPolling();
+onBeforeUnmount(() => {
+  if (pullTimer) {
+    window.clearTimeout(pullTimer)
+    pullTimer = null
+  }
+  inboxWs.stop()
 })
 
 watch(() => accountStore.currentAccountId, () => {
   scroll.value.refreshList();
 })
 
-function changeTimeSort() {
-  params.timeSort = params.timeSort ? 0 : 1
-  scroll.value.refreshList();
+watch(
+  () => emailStore.searchParams,
+  () => {
+    scroll.value.refreshList()
+  },
+  {deep: true}
+)
+
+watch(() => settingStore.settings.autoRefresh, () => {
+  inboxWs.sync()
+})
+
+function onRefreshSuccess() {
+  inboxWs.retryNow()
 }
 
 function jumpContent(email) {
-  emailStore.contentData.email = email
+  emailStore.contentData.email = emailStore.toContentEmail(email)
   emailStore.contentData.delType = 'logic'
   emailStore.contentData.showUnread = true
   emailStore.contentData.showStar = true
   emailStore.contentData.showReply = true
-  router.push('/message')
+  router.push({name: 'content', params: {mailbox: 'inbox'}})
+}
+
+// 推送到达：非「全部收取」时忽略其它账号的信。
+function onWsMessage(event) {
+  const allReceive = accountStore.currentAccount.allReceive
+  if (!allReceive && event?.accountId != null && Number(event.accountId) !== Number(accountStore.currentAccountId)) {
+    return
+  }
+  schedulePullLatest()
+}
+
+// 短时间多条推送合并成一次补拉。
+function schedulePullLatest() {
+  if (pullTimer) {
+    window.clearTimeout(pullTimer)
+  }
+  pullTimer = window.setTimeout(() => {
+    pullTimer = null
+    void pullLatest()
+  }, 150)
+}
+
+// 按当前列表最新 id 拉取之后的新邮件并插入。
+async function pullLatest() {
+  const searchParams = emailStore.searchParams
+  if (searchParams.text || searchParams.startDate || searchParams.endDate) {
+    return
+  }
+
+  if (scroll.value.firstLoad) {
+    return
+  }
+
+  const latestId = scroll.value.latestEmail?.emailId
+  const accountId = accountStore.currentAccountId
+  const allReceive = scroll.value.latestEmail?.allReceive
+
+  if (accountId !== scroll.value.latestEmail?.reqAccountId) {
+    return
+  }
+
+  try {
+    const list = await emailLatest(latestId, accountId, allReceive);
+
+    if (accountId !== accountStore.currentAccountId || allReceive !== accountStore.currentAccount.allReceive) {
+      return
+    }
+
+    if (list.length > 0) {
+      emailStore.applyFullList(list)
+
+      for (let email of list) {
+
+        email.reqAccountId = accountId;
+        email.allReceive = allReceive;
+
+        if (!existIds.has(email.emailId)) {
+
+          existIds.add(email.emailId)
+          scroll.value.addItem(email)
+
+          await sleep(50)
+        }
+
+      }
+
+    }
+  } catch (e) {
+    if (e.code === 401 || e.code === 403) {
+      settingStore.settings.autoRefresh = 1;
+      inboxWs.sync();
+    }
+    console.error(e)
+  }
 }
 
 function addStar(email) {
@@ -149,14 +186,15 @@ function cancelStar(email) {
   emailStore.starScroll?.deleteEmail([email.emailId])
 }
 
-function getEmailList(emailId, size, requestMeta = {}) {
+function getEmailList(emailId, size, options) {
   const accountId =  accountStore.currentAccountId;
   const allReceive = accountStore.currentAccount.allReceive;
-  return emailList(accountId, allReceive, emailId, params.timeSort, size, 0, requestMeta).then(data => {
-    if (data.latestEmail) {
-      data.latestEmail.reqAccountId = accountId;
-      data.latestEmail.allReceive = allReceive;
-    }
+  return emailStore.fetchList(full =>
+    emailList(accountId, allReceive, emailId, params.timeSort, size, 0, full, emailStore.searchParams, options)
+  ).then(data => {
+    if (!data.latestEmail) return data
+    data.latestEmail.reqAccountId = accountId;
+    data.latestEmail.allReceive = allReceive;
     return data;
   })
 }

@@ -2,11 +2,9 @@
 
 纯服务器部署版本，面向 **自托管 SMTP 收发 + Web 邮箱面板** 场景，不依赖 Cloudflare 收信链路。
 
-当前这份 GitHub 发布仓库已经同步到最近两个月的可用代码，并额外做了发布整理：
+支持高级搜索、抄送与密送、分别发送、邮件黑名单、按用户转发、Webhook 和实时收件通知。
 
-- 同步后端、前端、部署脚本的最新可运行改动
-- 移除本地 `.env` / 私有部署配置，仅保留示例配置
-- 补充更新日志，方便直接查看本次发布包含的功能点
+升级前请备份 PostgreSQL，并阅读[部署与升级说明](./deploy/README.md)。原有按邮箱转发的规则不会自动应用到用户的其他邮箱，升级后请重新配置。
 
 ## Clone
 
@@ -46,7 +44,7 @@ git clone git@github.com:xvhuan/Cloud-Mail-Server.git
 
 - 前后端一体：后端镜像构建时自动打包 `mail-vue`
 - SMTP 直接收信：默认开放 `25`
-- SMTP 服务器直发：站外邮件由服务器直连目标 MX（需放通出站 25）
+- 网页发信默认直连目标 MX（需放通出站 25），可选 Resend 或 Cloudflare Email Sending
 - 可选 SMTP 提交增强：`AUTH` / `STARTTLS` / `SMTPS`
 - Web/API 服务：默认开放 `8787`
 - `PostgreSQL`、`Redis`、`MinIO` 全部走 Docker 内置网络，不占用宿主机数据库/缓存端口

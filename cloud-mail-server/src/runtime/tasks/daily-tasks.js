@@ -12,5 +12,6 @@ export async function runDailyTasks(env) {
 	await verifyRecordService.clearRecord(c);
 	await userService.resetDaySendCount(c);
 	await emailService.completeReceiveAll(c);
+	await emailService.autoClean(c);
 	await oauthService.clearNoBindOathUser(c);
 }

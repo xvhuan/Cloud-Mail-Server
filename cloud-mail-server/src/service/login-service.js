@@ -129,15 +129,35 @@ const loginService = {
 
 		const { salt, hash } = await saltHashUtils.hashPassword(password);
 
-		const userId = await userService.insert(c, { email, regKeyId,password: hash, salt, type: type || defType });
+		let consumedKeyId = null
+		const usingRegKey = regKey !== settingConst.regKey.CLOSE && type
 
-		await accountService.insert(c, { userId: userId, email, name: emailUtils.getName(email) });
+		if (usingRegKey && !await regKeyService.consumeCount(c, regKeyId)) {
+			if (regKey === settingConst.regKey.OPEN) {
+				throw new BizError(t('noRegKeyCount'))
+			}
+			type = null
+			regKeyId = 0
+			defType = await this.useDefaultRole(c, email)
+		}
+
+		if (usingRegKey && type) {
+			consumedKeyId = regKeyId
+		}
+
+		let userId
+
+		try {
+			userId = await userService.insert(c, { email, regKeyId, password: hash, salt, type: type || defType });
+			await accountService.insert(c, { userId: userId, email, name: emailUtils.getName(email) });
+		} catch (error) {
+			if (consumedKeyId) {
+				await regKeyService.restoreCount(c, consumedKeyId)
+			}
+			throw error
+		}
 
 		await userService.updateUserInfo(c, userId, true);
-
-		if (regKey !== settingConst.regKey.CLOSE && type) {
-			await regKeyService.reduceCount(c, code, 1);
-		}
 
 		if (registerVerify === settingConst.registerVerify.COUNT && !regVerifyOpen) {
 			const row = await verifyRecordService.increaseRegCount(c);
@@ -168,14 +188,19 @@ const loginService = {
 			throw new BizError(t('noRegKeyCount'));
 		}
 
-		const today = toUtc().tz('Asia/Shanghai').startOf('day')
-		const expireTime = toUtc(regKeyRow.expireTime).tz('Asia/Shanghai').startOf('day');
-
-		if (expireTime.isBefore(today)) {
+		if (!toUtc(regKeyRow.expireTime).isAfter(toUtc())) {
 			throw new BizError(t('regKeyExpire'));
 		}
 
 		return { type: regKeyRow.roleId, regKeyId: regKeyRow.regKeyId };
+	},
+
+	async useDefaultRole(c, email) {
+		const defaultRole = await roleService.selectDefaultRole(c)
+		if (!roleService.hasAvailDomainPerm(defaultRole.availDomain, email)) {
+			throw new BizError(t('noDomainPermReg'), 403)
+		}
+		return defaultRole.roleId
 	},
 
 	async handleOpenOptional(c, regKey, code) {
@@ -190,10 +215,7 @@ const loginService = {
 			return null
 		}
 
-		const today = toUtc().tz('Asia/Shanghai').startOf('day')
-		const expireTime = toUtc(regKeyRow.expireTime).tz('Asia/Shanghai').startOf('day');
-
-		if (regKeyRow.count <= 0 || expireTime.isBefore(today)) {
+		if (regKeyRow.count <= 0 || !toUtc(regKeyRow.expireTime).isAfter(toUtc())) {
 			return null
 		}
 
@@ -202,10 +224,18 @@ const loginService = {
 
 	async login(c, params, noVerifyPwd = false) {
 
-		const { email, password } = params;
+		const { email, password, token } = params;
 
 		if ((!email || !password) && !noVerifyPwd) {
 			throw new BizError(t('emailAndPwdEmpty'));
+		}
+
+		if (!noVerifyPwd) {
+			const { loginVerify, loginVerifyCount = 1 } = await settingService.query(c);
+			if (loginVerify === settingConst.loginVerify.OPEN ||
+				(loginVerify === settingConst.loginVerify.COUNT && !await verifyRecordService.consumeLoginAttempt(c, loginVerifyCount))) {
+				await turnstileService.verify(c, token);
+			}
 		}
 
 		const userRow = await userService.selectByEmailIncludeDel(c, email);
@@ -229,40 +259,21 @@ const loginService = {
 		const uuid = uuidv4();
 		const jwt = await JwtUtils.generateToken(c,{ userId: userRow.userId, token: uuid });
 
-		let authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userRow.userId, { type: 'json' });
-
-		if (authInfo && (authInfo.user.email === userRow.email)) {
-
-			if (authInfo.tokens.length > 10) {
-				authInfo.tokens.shift();
-			}
-
-			authInfo.tokens.push(uuid);
-
-		} else {
-
-			authInfo = {
-				tokens: [],
-				user: userRow,
-				refreshTime: dayjs().toISOString()
-			};
-
-			authInfo.tokens.push(uuid);
-
-		}
-
 		await userService.updateUserInfo(c, userRow.userId);
-
-		await c.env.kv.put(KvConst.AUTH_INFO + userRow.userId, JSON.stringify(authInfo), { expirationTtl: constant.TOKEN_EXPIRE });
+		await c.env.kv.updateJson(KvConst.AUTH_INFO + userRow.userId, constant.TOKEN_EXPIRE, current => {
+			const tokens = current?.user.email === userRow.email ? current.tokens.slice(-9) : [];
+			return { tokens: [...tokens, uuid], user: userRow, refreshTime: dayjs().toISOString() };
+		});
 		return jwt;
 	},
 
 	async logout(c, userId) {
-		const token =userContext.getToken(c);
-		const authInfo = await c.env.kv.get(KvConst.AUTH_INFO + userId, { type: 'json' });
-		const index = authInfo.tokens.findIndex(item => item === token);
-		authInfo.tokens.splice(index, 1);
-		await c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify(authInfo));
+		const token = await userContext.getToken(c);
+		await c.env.kv.updateJson(KvConst.AUTH_INFO + userId, constant.TOKEN_EXPIRE, current => {
+			if (!current) return;
+			current.tokens = current.tokens.filter(item => item !== token);
+			return current;
+		});
 	}
 
 };

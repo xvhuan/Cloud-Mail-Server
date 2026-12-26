@@ -409,6 +409,7 @@ export function buildSmtpServerOptions(runtime, dependencies = {}, configRef = {
 				for (const recipient of internalRecipients) {
 					try {
 						await handleInboundRawMime(runtime.env, recipient, rawBuffer, {
+							envelopeFrom,
 							forward: async (toEmail) => {
 								await relayOutboundRawMessage({
 									envelopeFrom,

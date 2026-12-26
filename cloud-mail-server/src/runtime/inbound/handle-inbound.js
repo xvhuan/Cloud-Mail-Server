@@ -1,3 +1,4 @@
+import { relayOutboundRawMime } from '../smtp/send-outbound-email';
 import { email as onInboundEmail } from '../../email/email';
 
 export class InboundRejectedError extends Error {
@@ -32,6 +33,7 @@ export async function handleInboundRawMime(env, envelopeTo, rawMimeBytes, option
 	}
 
 	const message = createInboundMessage(envelopeTo, rawMimeBytes, options.forward);
+	message.from = options.envelopeFrom || '';
 	await onInboundEmail(message, env, null);
 }
 
@@ -43,5 +45,9 @@ export async function handleInboundPayload(env, payload) {
 	}
 
 	const rawBytes = Buffer.from(rawMimeBase64, 'base64');
-	await handleInboundRawMime(env, envelopeTo, rawBytes);
+	const envelopeFrom = payload.envelopeFrom || env.admin;
+	await handleInboundRawMime(env, envelopeTo, rawBytes, {
+		envelopeFrom: payload.envelopeFrom,
+		forward: address => relayOutboundRawMime({ envelopeFrom, recipients: [address], rawMessage: rawBytes })
+	});
 }

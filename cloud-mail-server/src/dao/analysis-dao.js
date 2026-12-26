@@ -4,18 +4,18 @@ const analysisDao = {
 	async numberCount(c) {
 		const { results } = await c.env.db.prepare(`
             SELECT
-				COALESCE(e.receiveTotal, 0) AS receiveTotal,
-				COALESCE(e.sendTotal, 0) AS sendTotal,
-				COALESCE(e.delReceiveTotal, 0) AS delReceiveTotal,
-				COALESCE(e.delSendTotal, 0) AS delSendTotal,
-				COALESCE(e.normalReceiveTotal, 0) AS normalReceiveTotal,
-				COALESCE(e.normalSendTotal, 0) AS normalSendTotal,
-				COALESCE(u.userTotal, 0) AS userTotal,
-				COALESCE(u.normalUserTotal, 0) AS normalUserTotal,
-				COALESCE(u.delUserTotal, 0) AS delUserTotal,
-				COALESCE(a.accountTotal, 0) AS accountTotal,
-				COALESCE(a.normalAccountTotal, 0) AS normalAccountTotal,
-				COALESCE(a.delAccountTotal, 0) AS delAccountTotal
+				COALESCE(e.receiveTotal, 0) AS "receiveTotal",
+				COALESCE(e.sendTotal, 0) AS "sendTotal",
+				COALESCE(e.delReceiveTotal, 0) AS "delReceiveTotal",
+				COALESCE(e.delSendTotal, 0) AS "delSendTotal",
+				COALESCE(e.normalReceiveTotal, 0) AS "normalReceiveTotal",
+				COALESCE(e.normalSendTotal, 0) AS "normalSendTotal",
+				COALESCE(u.userTotal, 0) AS "userTotal",
+				COALESCE(u.normalUserTotal, 0) AS "normalUserTotal",
+				COALESCE(u.delUserTotal, 0) AS "delUserTotal",
+				COALESCE(a.accountTotal, 0) AS "accountTotal",
+				COALESCE(a.normalAccountTotal, 0) AS "normalAccountTotal",
+				COALESCE(a.delAccountTotal, 0) AS "delAccountTotal"
             FROM
                 (
                     SELECT
@@ -45,7 +45,7 @@ const analysisDao = {
                     account
             ) a
         `).all();
-		return results[0];
+		return Object.fromEntries(Object.entries(results[0]).map(([key, value]) => [key, Number(value)]));
 	},
 
 	async userDayCount(c, diffHours) {

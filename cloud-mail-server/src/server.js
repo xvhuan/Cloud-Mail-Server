@@ -1,3 +1,5 @@
+import { publicFileHeaders } from './utils/att-headers';
+import { attachRealtime } from './websocket/realtime';
 import 'dotenv/config';
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
@@ -95,11 +97,7 @@ async function proxyObject(c) {
 	}
 
 	const meta = obj.httpMetadata || obj.metadata || {};
-	const headers = new Headers();
-	headers.set('Content-Type', meta.contentType || 'application/octet-stream');
-	if (meta.contentDisposition) headers.set('Content-Disposition', meta.contentDisposition);
-	if (meta.cacheControl) headers.set('Cache-Control', meta.cacheControl);
-
+	const headers = publicFileHeaders(meta);
 	return new Response(obj.body, { headers });
 }
 
@@ -204,6 +202,7 @@ const httpServer = serve({
 	port: runtime.config.port
 });
 
+attachRealtime(httpServer, runtime.env);
 console.log(`[server] cloud-mail-server listening on :${runtime.config.port}`);
 
 let initialSmtpSetting = null;

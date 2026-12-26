@@ -238,6 +238,7 @@ function buildMimeMessage({
 	fromName,
 	fromEmail,
 	to,
+	cc = [],
 	subject,
 	text,
 	html,
@@ -254,7 +255,8 @@ function buildMimeMessage({
 
 	const headers = [
 		`From: ${formatAddress(fromName, fromEmail)}`,
-		`To: ${toList.map((addr) => formatAddress('', addr)).join(', ')}`,
+		...(toList.length ? [`To: ${toList.map(addr => formatAddress('', addr)).join(', ')}`] : []),
+		...(cc.length ? [`Cc: ${cc.map(addr => formatAddress('', addr)).join(', ')}`] : []),
 		`Subject: ${encodeHeader(subject || '')}`,
 		`Date: ${new Date().toUTCString()}`,
 		`Message-ID: ${messageId}`,
@@ -615,9 +617,11 @@ function groupRecipientsByDomain(recipients) {
 }
 
 export async function sendOutboundEmailDirect({
+	bcc = [],
 	fromName,
 	fromEmail,
 	to,
+	cc = [],
 	subject,
 	text,
 	html,
@@ -626,7 +630,7 @@ export async function sendOutboundEmailDirect({
 	references,
 	timeoutMs = DEFAULT_TIMEOUT_MS
 }) {
-	const recipients = Array.isArray(to) ? Array.from(new Set(to.filter(Boolean))) : [];
+	const recipients = [...new Set([...to, ...cc, ...bcc].filter(Boolean))];
 	if (recipients.length === 0) {
 		throw new Error('No recipients for outbound SMTP');
 	}
@@ -635,7 +639,8 @@ export async function sendOutboundEmailDirect({
 	const rawMessage = buildMimeMessage({
 		fromName,
 		fromEmail,
-		to: recipients,
+		to,
+		cc,
 		subject,
 		text,
 		html,

@@ -35,6 +35,7 @@ const requirePerms = [
 	'/role/list',
 	'/role/delete',
 	'/role/tree',
+	'/role/permTree',
 	'/role/set',
 	'/role/setDefault',
 	'/allEmail/list',
@@ -48,6 +49,7 @@ const requirePerms = [
 	'/user/delete',
 	'/user/setPwd',
 	'/user/setStatus',
+	'/user/restore',
 	'/user/setType',
 	'/user/list',
 	'/user/resetSendCount',
@@ -70,13 +72,13 @@ const premKey = {
 	'my:delete': ['/my/delete'],
 	'role:add': ['/role/add'],
 	'role:set': ['/role/set','/role/setDefault'],
-	'role:query': ['/role/list', '/role/tree'],
+	'role:query': ['/role/list', '/role/tree', '/role/permTree'],
 	'role:delete': ['/role/delete'],
 	'user:query': ['/user/list','/user/allAccount'],
 	'user:add': ['/user/add'],
 	'user:reset-send': ['/user/resetSendCount'],
 	'user:set-pwd': ['/user/setPwd'],
-	'user:set-status': ['/user/setStatus'],
+	'user:set-status': ['/user/setStatus', '/user/restore'],
 	'user:set-type': ['/user/setType'],
 	'user:delete': ['/user/delete','/user/deleteAccount'],
 	'all-email:query': ['/allEmail/list','/allEmail/latest'],
@@ -116,7 +118,7 @@ app.use('*', async (c, next) => {
 		const userPublicToken = await c.env.kv.get(KvConst.PUBLIC_KEY);
 		const permanentToken = await getPermanentPublicToken(c);
 		const publicToken = c.req.header(constant.TOKEN_HEADER);
-		if (publicToken !== userPublicToken && publicToken !== permanentToken) {
+		if (!publicToken || (publicToken !== userPublicToken && publicToken !== permanentToken)) {
 			throw new BizError(t('publicTokenFail'), 401);
 		}
 		return await next();
@@ -168,7 +170,10 @@ app.use('*', async (c, next) => {
 	if (!nowTime.isSame(refreshTime)) {
 		authInfo.refreshTime = dayjs().toISOString();
 		await userService.updateUserInfo(c, authInfo.user.userId);
-		await c.env.kv.put(KvConst.AUTH_INFO + userId, JSON.stringify(authInfo), { expirationTtl: constant.TOKEN_EXPIRE });
+		await c.env.kv.updateJson(KvConst.AUTH_INFO + userId, constant.TOKEN_EXPIRE, current => {
+			if (!current?.tokens.includes(token)) return;
+			return { ...current, refreshTime: authInfo.refreshTime };
+		});
 	}
 
 	c.set('user',authInfo.user)
