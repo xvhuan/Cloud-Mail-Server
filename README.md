@@ -6,6 +6,25 @@
 
 升级前请备份 PostgreSQL，并阅读[部署与升级说明](./deploy/README.md)。原有按邮箱转发的规则不会自动应用到用户的其他邮箱，升级后请重新配置。
 
+## 界面预览
+
+![桌面收件箱：切换多个邮箱、查看星标和未读邮件](./docs/screenshots/inbox.png)
+
+<p align="center">
+  <img src="./docs/screenshots/mobile-inbox.png" width="32%" alt="手机端收件箱">
+  <img src="./docs/screenshots/mobile-reader.png" width="32%" alt="手机端阅读图文邮件">
+  <img src="./docs/screenshots/mobile-compose.png" width="32%" alt="手机端撰写邮件和添加抄送人">
+</p>
+
+<details>
+<summary>高级搜索与深色模式下的邮件统计</summary>
+
+![按主题、正文、发件人和日期筛选邮件](./docs/screenshots/search.png)
+
+![深色模式：邮件来源、收发趋势和用户增长](./docs/screenshots/dashboard.png)
+
+</details>
+
 ## Clone
 
 HTTPS：
