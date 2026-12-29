@@ -133,23 +133,16 @@ export async function email(message, env, ctx) {
 			}
 		}
 
-		let emailRow = await emailService.receive({ env }, params, cidAttachments, r2Domain);
-
-		attachments.forEach(attachment => {
-			attachment.emailId = emailRow.emailId;
-			attachment.userId = emailRow.userId;
-			attachment.accountId = emailRow.accountId;
-		});
-
-		try {
-			if (attachments.length > 0) {
-				await attService.addAtt({ env }, attachments);
+		const emailRow = await env.db.transaction(async db => {
+			const tx = { env: { ...env, db } };
+			const row = await emailService.receive(tx, params, cidAttachments, r2Domain);
+			if (attachments.length) {
+				await attService.addAtt(tx, attachments.map(item => ({
+					...item, emailId: row.emailId, userId: row.userId, accountId: row.accountId
+				})));
 			}
-		} catch (e) {
-			console.error(e);
-		}
-
-		emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
+			return emailService.completeReceive(tx, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, row.emailId);
+		});
 
 		// 有账号才推个人收件箱；无人收件（无 account / userId=0）只推全部邮件。
 		env.notifyMail?.(emailRow);

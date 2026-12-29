@@ -26,6 +26,8 @@ const exclude = [
 const requirePerms = [
 	'/email/send',
 	'/email/delete',
+	'/email/trashDelete',
+	'/folder/add',
 	'/account/list',
 	'/account/delete',
 	'/account/add',
@@ -39,6 +41,7 @@ const requirePerms = [
 	'/role/set',
 	'/role/setDefault',
 	'/allEmail/list',
+	'/allEmail/message',
 	'/allEmail/delete',
 	'/allEmail/batchDelete',
 	'/allEmail/latest',
@@ -64,7 +67,8 @@ const requirePerms = [
 ];
 
 const premKey = {
-	'email:delete': ['/email/delete'],
+	'email:delete': ['/email/delete', '/email/trashDelete'],
+	'folder:add': ['/folder/add'],
 	'email:send': ['/email/send'],
 	'account:add': ['/account/add'],
 	'account:query': ['/account/list'],
@@ -81,7 +85,7 @@ const premKey = {
 	'user:set-status': ['/user/setStatus', '/user/restore'],
 	'user:set-type': ['/user/setType'],
 	'user:delete': ['/user/delete','/user/deleteAccount'],
-	'all-email:query': ['/allEmail/list','/allEmail/latest'],
+	'all-email:query': ['/allEmail/list', '/allEmail/message','/allEmail/latest'],
 	'all-email:delete': ['/allEmail/delete','/allEmail/batchDelete'],
 	'setting:query': ['/setting/query'],
 	'setting:set': ['/setting/set', '/setting/setBackground','/setting/deleteBackground'],

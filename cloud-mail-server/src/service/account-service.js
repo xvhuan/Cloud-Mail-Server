@@ -196,19 +196,12 @@ const accountService = {
 		await orm(c).delete(account).where(inArray(account.userId,userIds)).run();
 	},
 
-	async selectUserAccountCountList(c, userIds, del = isDel.NORMAL) {
-		const result = await orm(c)
-			.select({
-				userId: account.userId,
-				count: count(account.accountId)
-			})
-			.from(account)
-			.where(and(
-				inArray(account.userId, userIds),
-				eq(account.isDel, del)
-			))
-			.groupBy(account.userId)
-		return result;
+	userCounts(c, userIds) {
+		return orm(c).select({
+			userId: account.userId,
+			accountCount: sql`count(*) FILTER (WHERE is_del = 0)`.mapWith(Number).as('active_accounts'),
+			delAccountCount: sql`count(*) FILTER (WHERE is_del = 1)`.mapWith(Number).as('deleted_accounts')
+		}).from(account).where(inArray(account.userId, userIds)).groupBy(account.userId).all();
 	},
 
 	async countUserAccount(c, userId) {

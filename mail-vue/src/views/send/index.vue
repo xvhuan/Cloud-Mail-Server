@@ -9,7 +9,7 @@
                actionLeft="4px"
                :star-cancel="starCancel"
                :time-sort="params.timeSort"
-               :highlight-text="sendStore.searchParams.text"
+               :search-params="sendStore.searchParams"
                @jump="jumpContent"
                :type="'send'"
   >
@@ -34,10 +34,6 @@ import {reactive, defineOptions, onMounted, ref, watch} from "vue";
 import router from "@/router/index.js";
 
 const params = reactive({timeSort: 0})
-function changeTimeSort() {
-  params.timeSort = params.timeSort ? 0 : 1
-  sendScroll.value.refreshList()
-}
 
 defineOptions({
   name: 'send'
@@ -64,7 +60,7 @@ watch(
 )
 
 function jumpContent(email) {
-  emailStore.contentData.email = emailStore.toContentEmail(email)
+  emailStore.contentData.email = { ...email }
   emailStore.contentData.delType = 'logic'
   emailStore.contentData.showStar = true
   emailStore.contentData.showReply = true
@@ -79,15 +75,19 @@ function cancelStar(email) {
   emailStore.starScroll?.deleteEmail([email.emailId])
 }
 
-function getEmailList(emailId, size, options) {
+function changeTimeSort() {
+  params.timeSort = params.timeSort ? 0 : 1
+  sendScroll.value.refreshList()
+}
+
+function getEmailList(emailId, size) {
   const accountId =  accountStore.currentAccountId;
   const allReceive = accountStore.currentAccount.allReceive;
-  return emailStore.fetchList(full =>
-    emailList(accountId, allReceive, emailId, params.timeSort, size, 1, full, sendStore.searchParams, options)
-  ).then(data => {
-    if (!data.latestEmail) return data
-    data.latestEmail.reqAccountId = accountId;
-    data.latestEmail.allReceive = allReceive;
+  return emailList({accountId, allReceive, emailId, timeSort: params.timeSort, size, type: 1}, sendStore.searchParams).then(data => {
+    if (data.latestEmail) {
+      data.latestEmail.reqAccountId = accountId;
+      data.latestEmail.allReceive = allReceive;
+    }
     return data;
   })
 }

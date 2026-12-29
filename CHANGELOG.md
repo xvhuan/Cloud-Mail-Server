@@ -2,6 +2,10 @@
 
 ## 未发布
 
+- 同步 [Cloud Mail v3.7.0 及后续界面更新](https://github.com/maillab/cloud-mail/tree/ae77c4d11e5288edb27b62979ee98db56c287253)：文件夹、回收站、已读与未读切换、邮件详情预加载、已发送收件人展示和操作即时反馈。
+- 优化邮件摘要、搜索、列表分页与用户统计。收发邮件及附件记录、用户与主邮箱、角色与权限变更使用 PostgreSQL 事务。
+- 回收站默认保留 30 天，旧角色权限保持不变。升级步骤见[部署说明](./deploy/README.md)。
+
 - 同步 [maillab/cloud-mail](https://github.com/maillab/cloud-mail/tree/20662c510dc575c93c630cbf4fbff8264d4aaa0f) 的邮件搜索、高亮、多选、语言与主题切换、抄送、密送和分别发送。
 - 新增加号别名收件、黑名单、本地验证码提取、按用户转发、Webhook、定时清理和可选同步删除。
 - 支持 Node WebSocket 新邮件推送、断线轮询、按时区缓存统计，以及 Resend 和 Cloudflare 可选出站通道。

@@ -1,8 +1,8 @@
 import orm from '../entity/orm';
 import email from '../entity/email';
-import { emailListColumns, emailBriefColumns, EMAIL_LIST_TEXT_LEN } from '../lib/email-list-columns';
+import { emailListColumns } from '../lib/email-list-columns';
 import { attConst, emailConst, isDel, settingConst } from '../const/entity-const';
-import { and, desc, eq, gt, inArray, notInArray, lt, count, asc, sql, ne, or, like, lte, gte } from 'drizzle-orm';
+import { getTableColumns, isNull, and, desc, eq, gt, inArray, notInArray, lt, count, asc, sql, ne, or, like, lte, gte } from 'drizzle-orm';
 import { star } from '../entity/star';
 import settingService from './setting-service';
 import accountService from './account-service';
@@ -26,19 +26,14 @@ import telegramService from './telegram-service';
 import webhookService from './webhook-service';
 import { extractCode } from './code-service';
 import verifyUtils from '../utils/verify-utils';
-function toBool(value, fallback = false) {
-	if (value === undefined || value === null || value === '') return fallback;
-	if (typeof value === 'boolean') return value;
-	return String(value).toLowerCase() === 'true';
-}
-
-function clampPositiveInt(value, fallback, max) {
-	const num = Number(value);
-	if (!Number.isFinite(num) || num <= 0) return fallback;
-	return Math.min(Math.floor(num), max);
-}
+const EMAIL_LIST_TEXT_LEN = 200;
 
 const emailService = {
+
+	toListText(item) {
+		const raw = emailUtils.htmlToListText(item.content) || emailUtils.formatText(item.text);
+		return raw.replace(/\s+/g, ' ').trim().slice(0, EMAIL_LIST_TEXT_LEN);
+	},
 
 	async list(c, params, userId) {
 
@@ -49,154 +44,132 @@ const emailService = {
 			size,
 			timeSort,
 			allReceive,
-			full,
 			text,
 			searchType,
 			startDate,
 			endDate,
 		} = params;
 
-		size = clampPositiveInt(size, 50, 50);
+		const trash = params.folder === 'trash';
+		const folderId = Number(params.folderId ?? 0);
+		if (!Number.isSafeInteger(folderId) || folderId < 0) throw new BizError(t('folderInvalid'));
+		const defaultMailbox = !trash && !folderId;
+		size = Number(size);
 		type = Number(type);
 		emailId = Number(emailId) || 0;
 		timeSort = Number(timeSort);
 		accountId = Number(accountId);
 		allReceive = Number(allReceive);
-		full = Number(full);
 
 		if (isNaN(type)) {
 			type = 0;
 		}
 
-		if (isNaN(accountId)) {
+		if (defaultMailbox && isNaN(accountId)) {
 			throw new BizError(t('emptyAccountId'));
 		}
 
-
-		if (isNaN(full)) {
-			full = 1;
+		if (!Number.isSafeInteger(size) || size < 1) {
+			size = 10;
 		}
 
-		full = full === 1;
+		if (size > 50) {
+			size = 50;
+		}
 
-
-		if (isNaN(allReceive)) {
+		if (defaultMailbox && isNaN(allReceive)) {
 			let accountRow = await accountService.selectById(c, accountId);
+			if (!accountRow || accountRow.userId !== userId) throw new BizError(t('emptyAccountId'));
 			allReceive = accountRow.allReceive;
 		}
 
 		const filters = this.emailListFilters({
-			userId,
-			accountId,
-			type,
-			allReceive,
-			emailId,
-			timeSort,
-			text,
-			searchType,
-			startDate,
-			endDate,
+			userId, accountId, type, allReceive, trash, folderId, text, searchType, startDate, endDate
 		});
-		const countFilters = this.emailListFilters({
-			userId,
-			accountId,
-			type,
-			allReceive,
-			withCursor: false,
-			text,
-			searchType,
-			startDate,
-			endDate,
-		});
-		const columns = full ? emailListColumns : emailBriefColumns;
-
-		const query = orm(c)
-			.select({
-				...columns,
-				starId: star.starId
-			})
-			.from(email)
-			.leftJoin(
-				star,
-				and(
-					eq(star.emailId, email.emailId),
-					eq(star.userId, userId)
-				)
-			)
-			.innerJoin(
-				account,
-				eq(account.accountId, email.accountId)
-			)
-			.where(and(...filters));
-
-		if (timeSort) {
-			query.orderBy(asc(email.emailId));
-		} else {
-			query.orderBy(desc(email.emailId));
+		let cursor;
+		if (trash && emailId) {
+			cursor = sql`(${email.createTime}, ${email.emailId}) < (
+				SELECT anchor.create_time, anchor.email_id FROM email AS anchor
+				WHERE anchor.email_id = ${emailId} AND anchor.user_id = ${userId}
+			)`;
+		} else if (!trash && emailId) {
+			cursor = timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId);
 		}
 
-		const listQuery = query.limit(size).all();
+		const starFilter = and(eq(star.emailId, email.emailId), eq(star.userId, userId));
+		const starId = trash
+			? sql`(select ${star.starId} from ${star} where ${starFilter} limit 1)`
+			: star.starId;
+		const db = orm(c);
+		const query = db
+			.select({
+				...emailListColumns,
+				starId
+			})
+			.from(email)
+			.innerJoin(account, eq(account.accountId, email.accountId))
+			.where(and(...filters, cursor));
 
-		const totalQuery = !toBool(params.includeTotal, true) ? null : orm(c).select({ total: count() }).from(email)
-			.innerJoin(
-				account,
-				eq(account.accountId, email.accountId)
-			)
-			.where(and(...countFilters))
-			.get();
+		if (trash) {
+			query.orderBy(desc(email.createTime), desc(email.emailId));
+		} else {
+			query.leftJoin(star, starFilter);
+			query.orderBy(timeSort ? asc(email.emailId) : desc(email.emailId));
+		}
 
-		const latestEmailQuery = !toBool(params.includeLatest, true) ? null : orm(c).select({
-			emailId: email.emailId,
-			accountId: email.accountId,
-			userId: email.userId,
-		}).from(email).where(
-			and(
-				eq(email.userId, userId),
-				eq(email.type, type),
-				eq(email.isDel, isDel.NORMAL),
-				allReceive ? undefined : eq(email.accountId, accountId)
-			))
-			.orderBy(desc(email.emailId)).limit(1).get();
+		const listQuery = query.limit(size);
+		const queries = [listQuery];
+		if (!cursor) {
+			queries.push(db.select({ total: count() }).from(email)
+				.innerJoin(account, eq(account.accountId, email.accountId))
+				.where(and(...filters)));
 
-		let [list, totalRow, latestEmail] = await Promise.all([listQuery, totalQuery, latestEmailQuery]);
+			if (defaultMailbox) {
+				queries.push(db.select({
+					emailId: email.emailId,
+					accountId: email.accountId,
+					userId: email.userId,
+				}).from(email).where(and(
+					eq(email.userId, userId),
+					eq(email.type, type),
+					eq(email.folderId, 0),
+					eq(email.isDel, isDel.NORMAL),
+					allReceive ? undefined : eq(email.accountId, accountId)
+				)).orderBy(desc(email.emailId)).limit(1));
+			}
+		}
 
-		list = list.map(item => ({
+		const [rows, totals, latest] = cursor ? [await listQuery.all()] : await db.batch(queries);
+		await this.fillMissingSummaries(c, rows);
+		const list = rows.map(item => ({
 			...item,
 			isStar: item.starId != null ? 1 : 0
 		}));
 
-		if (full) {
-			await this.emailAddAtt(c, list);
-		} else {
-			this.applyListText(list);
-		}
-
-		if (toBool(params.includeLatest, true) && !latestEmail) {
-			latestEmail = {
-				emailId: 0,
-				accountId: accountId,
-				userId: userId,
-			}
-		}
-
-		return { list, total: totalRow?.total, latestEmail: latestEmail ?? undefined, meta: { includeTotal: !!totalRow, includeLatest: !!latestEmail, initialPage: !emailId } };
+		if (cursor) return { list };
+		const total = totals[0].total;
+		if (!defaultMailbox) return { list, total };
+		const latestEmail = latest[0] ?? { emailId: 0, accountId, userId };
+		return { list, total, latestEmail };
 	},
 
-	toListText(item) {
-		const raw = emailUtils.formatText(item.text) || emailUtils.htmlToListText(item.content);
-		return raw.replace(/\s+/g, ' ').trim().slice(0, EMAIL_LIST_TEXT_LEN);
+	async message(c, id, { userId, admin = false }) {
+		const emailId = Number(id);
+		if (!Number.isSafeInteger(emailId) || emailId <= 0) throw new BizError(t('mailNotFound'), 404);
+		const db = orm(c);
+		const match = eq(email.emailId, emailId);
+		const item = admin
+			? await db.select().from(email).where(match).get()
+			: await db.select(getTableColumns(email)).from(email)
+				.innerJoin(account, eq(account.accountId, email.accountId))
+				.where(and(match, eq(email.userId, userId), eq(account.userId, userId),
+					eq(account.isDel, isDel.NORMAL), inArray(email.isDel, [isDel.NORMAL, emailConst.TRASH])))
+				.get();
+		if (!item) throw new BizError(t('mailNotFound'), 404);
+		item.attList = await attService.selectByEmailIds(c, [emailId]);
+		return item;
 	},
 
-	applyListText(list) {
-		for (const item of list) {
-			item.listText = this.toListText(item);
-			delete item.text;
-			delete item.content;
-		}
-		return list;
-	},
-
-	// 时间范围先通过窄索引筛出 ID，避免逐行读取大字段之后的 create_time。
 	createTimeCondition({ startDate, endDate, userId }) {
 		if (!startDate && !endDate) return null;
 		const parts = [];
@@ -215,9 +188,8 @@ const emailService = {
 		accountId,
 		type,
 		allReceive,
-		emailId,
-		timeSort,
-		withCursor = true,
+		trash,
+		folderId,
 		text,
 		searchType,
 		startDate,
@@ -225,17 +197,21 @@ const emailService = {
 	}) {
 		const conditions = [
 			eq(email.userId, userId),
-			eq(email.type, type),
-			eq(email.isDel, isDel.NORMAL),
+			eq(email.isDel, trash ? emailConst.TRASH : isDel.NORMAL),
 			eq(account.isDel, isDel.NORMAL),
 		];
-		if (!allReceive) {
-			conditions.push(eq(email.accountId, accountId));
-		}
-		if (withCursor && emailId) {
-			conditions.push(timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId));
+		if (!trash && folderId) {
+			conditions.push(eq(email.folderId, folderId), sql`${email.folderId} > 0`);
+		} else if (!trash) {
+			conditions.push(eq(email.folderId, 0), eq(email.type, type));
+			if (!allReceive) conditions.push(eq(email.accountId, accountId));
 		}
 
+		return conditions.concat(this.mailSearchFilters({ text, searchType, startDate, endDate }, userId));
+	},
+
+	mailSearchFilters({ text, searchType, startDate, endDate }, userId) {
+		const conditions = [];
 		if (text?.trim() && searchType) {
 			const searchText = `%${text.trim()}%`;
 
@@ -271,10 +247,8 @@ const emailService = {
 		return conditions;
 	},
 
-	allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, withCursor = true, text, searchType, startDate, endDate }) {
-		const conditions = [
-			ne(email.status, emailConst.status.SAVING)
-		];
+	allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, text, searchType, startDate, endDate }) {
+		const conditions = [ne(email.status, emailConst.status.SAVING)];
 
 		if (type === 'send') {
 			conditions.push(eq(email.type, emailConst.type.SEND));
@@ -335,39 +309,43 @@ const emailService = {
 		const timeCond = this.createTimeCondition({ startDate, endDate });
 		if (timeCond) conditions.push(timeCond);
 
-		if (withCursor && emailId) {
+		if (emailId) {
 			conditions.push(timeSort ? gt(email.emailId, emailId) : lt(email.emailId, emailId));
 		}
 
 		return conditions;
 	},
 
-	async delete(c, params, userId) {
-		const { emailIds } = params;
-		const emailIdList = emailIds.split(',').map(Number);
+	async delete(c, { emailIds }, userId) {
+		await orm(c).update(email).set({ isDel: emailConst.TRASH, trashTime: sql`CURRENT_TIMESTAMP` })
+			.where(this.userMailFilter(userId, emailIds, isDel.NORMAL)).run();
+	},
+
+	async restore(c, { emailIds }, userId) {
+		await orm(c).update(email).set({ isDel: isDel.NORMAL, trashTime: null })
+			.where(this.userMailFilter(userId, emailIds, emailConst.TRASH)).run();
+	},
+
+	async trashDelete(c, { emailIds }, userId) {
 		const { syncDelete } = await settingService.query(c);
+		const filter = this.userMailFilter(userId, emailIds, emailConst.TRASH);
+		await this.deleteFromTrash(c, filter, syncDelete);
+	},
 
-		if (syncDelete === settingConst.syncDelete.OPEN) {
-			const owned = await orm(c).select({ emailId: email.emailId }).from(email)
-				.where(and(eq(email.userId, userId), inArray(email.emailId, emailIdList)))
-				.all();
-			const ownedIds = owned.map(row => row.emailId);
-			if (ownedIds.length) {
-				await this.physicsDelete(c, { emailIds: ownedIds.join(',') });
-			}
-			return;
+	async deleteFromTrash(c, filter, syncDelete) {
+		const deleted = await orm(c).update(email)
+			.set({ isDel: isDel.DELETE, trashTime: null })
+			.where(filter)
+			.returning({ emailId: email.emailId }).all();
+		if (syncDelete === settingConst.syncDelete.OPEN && deleted.length) {
+			await this.physicsDelete(c, { emailIds: deleted.map(row => row.emailId).join(',') });
 		}
-
-		await orm(c).update(email).set({ isDel: isDel.DELETE }).where(
-			and(
-				eq(email.userId, userId),
-				inArray(email.emailId, emailIdList)))
-			.run();
+		return deleted.length;
 	},
 
 	receive(c, params, cidAttList, r2domain) {
 		params.content = this.imgReplace(params.content, cidAttList, r2domain)
-		return orm(c).insert(email).values({ ...params }).returning().get();
+		return orm(c).insert(email).values({ ...params, summary: this.toListText(params) }).returning().get();
 	},
 
 	normalizeAddressList(value) {
@@ -540,8 +518,9 @@ const emailService = {
 			}
 		}
 
+		const recipientNames = await this.latestSenderNames(c, userId, [...receiveEmail, ...ccEmail, ...bccEmail]);
 		const deliveries = this.deliver(c, { separate, settings, isInternal, sendParams, saveParams: {
-			accountId, userId, name, subject, text, html, sendEmail: accountRow.email, ccEmail, bccEmail,
+			accountId, userId, name, subject, text, html, recipientNames, sendEmail: accountRow.email, ccEmail, bccEmail,
 			messageId: emailRow.messageId, sendType, roleRow, r2Domain, imageDataList, attachments
 		} });
 
@@ -602,7 +581,17 @@ const emailService = {
 		}
 	},
 
+	async latestSenderNames(c, userId, addresses) {
+		const { results } = await c.env.db.prepare(`
+			SELECT DISTINCT ON (LOWER(send_email)) LOWER(send_email) AS address, name
+			FROM email WHERE user_id = ? AND type = 0 AND is_del = 0 AND LOWER(send_email) = ANY(?::text[])
+			ORDER BY LOWER(send_email), email_id DESC
+		`).bind(userId, addresses.map(address => address.toLowerCase())).all();
+		return new Map(results.map(row => [row.address, row.name?.trim()]));
+	},
+
 	async saveSentEmail(c, params) {
+		const toRecipient = address => ({ address, name: params.recipientNames.get(address.toLowerCase()) || emailUtils.getName(address) });
 		const {
 			accountId, userId, name, subject, text, html, sendEmail, receiveEmail,
 			ccEmail = [], bccEmail = [],
@@ -613,36 +602,32 @@ const emailService = {
 			...item, contentId: `<${item.contentId.replace(/^<|>$/g, '')}>`
 		}));
 		const emailData = {
-			sendEmail, name, subject, text, accountId, userId,
+			sendEmail, senderEmail: sendEmail, toEmail: receiveEmail.join(', '), unread: emailConst.unread.READ,
+			name, subject, text, accountId, userId,
 			content: this.imgReplace(html, imageDataList, r2Domain),
 			status: emailConst.status.SENT,
 			type: emailConst.type.SEND,
 			resendEmailId: providerId,
-			recipient: JSON.stringify(receiveEmail.map(address => ({ address, name: '' }))),
-			cc: JSON.stringify(ccEmail.map(address => ({ address, name: '' }))),
-			bcc: JSON.stringify(bccEmail.map(address => ({ address, name: '' })))
+			recipient: JSON.stringify(receiveEmail.map(toRecipient)),
+			cc: JSON.stringify(ccEmail.map(toRecipient)),
+			bcc: JSON.stringify(bccEmail.map(toRecipient))
 		};
 		if (sendType === 'reply') {
 			emailData.inReplyTo = messageId;
 			emailData.relation = messageId;
 		}
 		const deliveredCount = receiveEmail.length + ccEmail.length + bccEmail.length;
-		if (roleRow.sendCount && roleRow.sendType !== 'internal') {
-			await userService.incrUserSendCount(c, deliveredCount, userId);
-		}
-
-		const emailResult = await orm(c).insert(email).values(emailData).returning().get();
-
-		if (imageDataList.length > 0) {
-			await attService.saveArticleAtt(c, imageDataList, userId, accountId, emailResult.emailId);
-		}
-
-		if (attachments?.length > 0) {
-			await attService.saveSendAtt(c, attachments, userId, accountId, emailResult.emailId);
-		}
-
-		const attList = await attService.selectByEmailIds(c, [emailResult.emailId]);
-		emailResult.attList = attList;
+		const emailResult = await c.env.db.transaction(async db => {
+			const tx = { env: { ...c.env, db } };
+			if (roleRow.sendCount && roleRow.sendType !== 'internal') {
+				await userService.incrUserSendCount(tx, deliveredCount, userId);
+			}
+			const row = await orm(tx).insert(email).values({ ...emailData, summary: this.toListText(emailData) }).returning().get();
+			if (imageDataList.length) await attService.saveArticleAtt(tx, imageDataList, userId, accountId, row.emailId);
+			if (attachments?.length) await attService.saveSendAtt(tx, attachments, userId, accountId, row.emailId);
+			row.attList = await attService.selectByEmailIds(tx, [row.emailId]);
+			return row;
+		});
 
 		const dateStr = dayjs().format('YYYY-MM-DD');
 		let daySendTotal = await c.env.kv.get(kvConst.SEND_DAY_COUNT + dateStr);
@@ -813,26 +798,21 @@ const emailService = {
 
 		//保存邮件
 		const receiveEmailList = emailDataList.filter(emailRow => emailRow.status === emailConst.status.RECEIVE || emailRow.status === emailConst.status.NOONE);
-		const emailRowList = [];
-
-		for (const emailData of receiveEmailList) {
-
-			const emailRow = await orm(c).insert(email).values(emailData).returning().get();
-			emailRowList.push(emailRow);
-			// 站内信同样：有 userId 推收件箱，无人收件只推全部邮件。
-			c.env.notifyMail?.(emailRow);
-
-			//设置附件保存
-			for (const attRow of attList) {
-				const attValues = {...attRow};
-				attValues.emailId = emailRow.emailId;
-				attValues.accountId = emailRow.accountId;
-				attValues.userId = emailRow.userId;
-				delete attValues.attId;
-				await orm(c).insert(att).values(attValues).run();
+		const emailRowList = await c.env.db.transaction(async db => {
+			const store = orm({ env: { db } });
+			const rows = [];
+			for (const emailData of receiveEmailList) {
+				const row = await store.insert(email).values({ ...emailData, summary: this.toListText(emailData) }).returning().get();
+				if (attList?.length) {
+					await store.insert(att).values(attList.map(({ attId, ...item }) => ({
+						...item, emailId: row.emailId, accountId: row.accountId, userId: row.userId
+					}))).run();
+				}
+				rows.push(row);
 			}
-
-		}
+			return rows;
+		});
+		for (const row of emailRowList) c.env.notifyMail?.(row);
 
 		const bouncedEmail = emailDataList.find(emailRow => emailRow.status === emailConst.status.BOUNCED);
 
@@ -957,6 +937,7 @@ const emailService = {
 
 		if (isNaN(allReceive)) {
 			let accountRow = await accountService.selectById(c, accountId);
+			if (!accountRow || accountRow.userId !== userId) throw new BizError(t('emptyAccountId'));
 			allReceive = accountRow.allReceive;
 		}
 
@@ -968,6 +949,7 @@ const emailService = {
 			.where(
 				and(
 					gt(email.emailId, emailId),
+					eq(email.folderId, 0),
 					eq(email.userId, userId),
 					eq(email.isDel, isDel.NORMAL),
 					eq(account.isDel, isDel.NORMAL),
@@ -977,10 +959,7 @@ const emailService = {
 			.orderBy(desc(email.emailId))
 			.limit(50);
 
-		await this.emailAddAtt(c, list);
-		for (const item of list) {
-			item.listText = this.toListText(item);
-		}
+		await this.fillMissingSummaries(c, list);
 		return list;
 	},
 
@@ -1005,134 +984,96 @@ const emailService = {
 		}).where(eq(email.resendEmailId, resendEmailId)).returning().get();
 	},
 
-	async selectUserEmailCountList(c, userIds, type, del = isDel.NORMAL) {
-		const result = await orm(c)
-			.select({
-				userId: email.userId,
-				count: count(email.emailId)
-			})
-			.from(email)
-			.where(and(
-				inArray(email.userId, userIds),
-				eq(email.type, type),
-				eq(email.isDel, del),
-				ne(email.status, emailConst.status.SAVING),
-			))
-			.groupBy(email.userId);
-		return result;
+	userCounts(c, userIds) {
+		return orm(c).select({
+			userId: email.userId,
+			receiveEmailCount: sql`count(*) FILTER (WHERE type = 0 AND is_del = 0)`.mapWith(Number).as('receiveEmailCount'),
+			sendEmailCount: sql`count(*) FILTER (WHERE type = 1 AND is_del = 0)`.mapWith(Number).as('sendEmailCount'),
+			delReceiveEmailCount: sql`count(*) FILTER (WHERE type = 0 AND is_del = 1)`.mapWith(Number).as('delReceiveEmailCount'),
+			delSendEmailCount: sql`count(*) FILTER (WHERE type = 1 AND is_del = 1)`.mapWith(Number).as('delSendEmailCount')
+		}).from(email).where(and(inArray(email.userId, userIds), ne(email.status, emailConst.status.SAVING)))
+			.groupBy(email.userId).all();
 	},
 
 	async allList(c, params) {
 
-		let { emailId, size, name, subject, accountEmail, userEmail, type, timeSort, full, text, searchType, startDate, endDate } = params;
+		let { emailId, size, name, subject, accountEmail, userEmail, type, timeSort, text, searchType, startDate, endDate } = params;
 
-		size = clampPositiveInt(size, 50, 50);
+		size = Number(size);
 		emailId = Number(emailId) || 0;
 		timeSort = Number(timeSort);
-		full = Number(full);
 
 		if (type === undefined) {
 			type = 'receive';
 		}
 
-
-
-		if (isNaN(full)) {
-			full = 1;
+		if (!Number.isSafeInteger(size) || size < 1) {
+			size = 10;
 		}
 
-		full = full === 1;
+		if (size > 50) {
+			size = 50;
+		}
 
 		const filters = this.allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, text, searchType, startDate, endDate });
-		const countFilters = this.allEmailListFilters({ emailId, name, subject, accountEmail, userEmail, type, timeSort, text, searchType, startDate, endDate, withCursor: false });
-		const searchUser = Boolean(text?.trim() && searchType === 'user');
-		const columns = full ? emailListColumns : emailBriefColumns;
-
+		const db = orm(c);
 		const listWhere = and(...filters);
-		const countWhere = and(...countFilters);
-		const query = orm(c).select({ ...columns, userEmail: user.email })
+		const query = db.select({ ...emailListColumns, userEmail: user.email })
 			.from(email)
-			.leftJoin(user, eq(email.userId, user.userId));
-		if (listWhere) query.where(listWhere);
+			.leftJoin(user, eq(email.userId, user.userId))
+			.where(listWhere)
+			.orderBy(timeSort ? asc(email.emailId) : desc(email.emailId))
+			.limit(size);
 
-		// count 不搜用户时无需 join user
-		const queryCount = userEmail || searchUser
-			? orm(c).select({ total: count() })
-				.from(email)
-				.leftJoin(user, eq(email.userId, user.userId))
-			: orm(c).select({ total: count() })
-				.from(email);
-		if (countWhere) queryCount.where(countWhere);
-
-		if (timeSort) {
-			query.orderBy(asc(email.emailId));
-		} else {
-			query.orderBy(desc(email.emailId));
+		if (emailId) {
+			const list = await query.all();
+			await this.fillMissingSummaries(c, list);
+			return { list };
 		}
 
-		const listQuery = query.limit(size).all();
-		const totalQuery = toBool(params.includeTotal, true) ? queryCount.get() : null;
-		const latestEmailQuery = !toBool(params.includeLatest, true) ? null : orm(c).select({
+		const totalQuery = db.select({ total: count() }).from(email);
+		if (userEmail || (text?.trim() && searchType === 'user')) {
+			totalQuery.leftJoin(user, eq(email.userId, user.userId));
+		}
+		totalQuery.where(listWhere);
+		const latestEmailQuery = db.select({
 			emailId: email.emailId,
 			accountId: email.accountId,
 			userId: email.userId,
 		}).from(email)
 			.where(eq(email.type, emailConst.type.RECEIVE))
-			.orderBy(desc(email.emailId)).limit(1).get();
+			.orderBy(desc(email.emailId)).limit(1);
 
-		let [list, totalRow, latestEmail] = await Promise.all([listQuery, totalQuery, latestEmailQuery]);
-
-		if (full) {
-			await this.emailAddAtt(c, list);
-		} else {
-			this.applyListText(list);
-		}
-
-		if (toBool(params.includeLatest, true) && !latestEmail) {
-			latestEmail = {
-				emailId: 0,
-				accountId: 0,
-				userId: 0,
-			}
-		}
-
-		return { list: list, total: totalRow?.total, latestEmail: latestEmail ?? undefined, meta: { includeTotal: !!totalRow, includeLatest: !!latestEmail, initialPage: !emailId } };
+		const [list, [totalRow], [latestEmail]] = await db.batch([query, totalQuery, latestEmailQuery]);
+		await this.fillMissingSummaries(c, list);
+		return {
+			list,
+			total: totalRow.total,
+			latestEmail: latestEmail ?? { emailId: 0, accountId: 0, userId: 0 }
+		};
 	},
 
 	async allEmailLatest(c, params) {
-		const filters = this.allEmailListFilters({ ...params, type: 'receive', withCursor: false });
-		filters.push(gt(email.emailId, Number(params.emailId) || 0));
-		const list = await orm(c).select({ ...emailListColumns, userEmail: user.email }).from(email)
+
+		const { emailId } = params;
+
+		let list = await orm(c).select({ ...emailListColumns, userEmail: user.email }).from(email)
 			.leftJoin(user, eq(email.userId, user.userId))
-			.where(and(...filters)).orderBy(desc(email.emailId)).limit(50).all();
-		await this.emailAddAtt(c, list);
-		for (const item of list) item.listText = this.toListText(item);
+			.where(
+				and(
+					gt(email.emailId, emailId),
+					eq(email.type, emailConst.type.RECEIVE)
+				))
+			.orderBy(desc(email.emailId))
+			.limit(50);
+
+		await this.fillMissingSummaries(c, list);
 		return list;
 	},
 
-	async emailAddAtt(c, list) {
-
-		const emailIds = list.map(item => item.emailId);
-
-		if (emailIds.length > 0) {
-
-			const attList = await attService.selectByEmailIds(c, emailIds);
-			const attMap = new Map();
-
-			attList.forEach((attRow) => {
-				const rows = attMap.get(attRow.emailId) || [];
-				rows.push(attRow);
-				attMap.set(attRow.emailId, rows);
-			});
-
-			list.forEach(emailRow => {
-				emailRow.attList = attMap.get(emailRow.emailId) || [];
-			});
-		}
-	},
-
 	async restoreByUserId(c, userId) {
-		await orm(c).update(email).set({ isDel: isDel.NORMAL }).where(eq(email.userId, userId)).run();
+		await orm(c).update(email).set({ isDel: isDel.NORMAL })
+			.where(and(eq(email.userId, userId), eq(email.isDel, isDel.DELETE))).run();
 	},
 
 	async completeReceive(c, status, emailId) {
@@ -1157,8 +1098,23 @@ const emailService = {
 		).run();
 	},
 
+	async cleanTrash(c, days, syncDelete) {
+		if (!Number.isSafeInteger(days) || days <= 0) return;
+		const batchSize = 95;
+		const cutoff = sql`CURRENT_TIMESTAMP - ${days} * INTERVAL '1 day'`;
+		const expired = orm(c).select({ emailId: email.emailId }).from(email)
+			.where(and(eq(email.isDel, emailConst.TRASH), lt(email.trashTime, cutoff)))
+			.limit(batchSize);
+		const filter = and(eq(email.isDel, emailConst.TRASH), lt(email.trashTime, cutoff), inArray(email.emailId, expired));
+		while (true) {
+			const count = await this.deleteFromTrash(c, filter, syncDelete);
+			if (count < batchSize) break;
+		}
+	},
+
 	async autoClean(c) {
-		const { autoCleanDays, autoCleanExclude } = await settingService.query(c);
+		const { trashCleanDays, syncDelete, autoCleanDays, autoCleanExclude } = await settingService.query(c);
+		await this.cleanTrash(c, trashCleanDays, syncDelete);
 		const days = Number(autoCleanDays);
 
 		if (!Number.isSafeInteger(days) || days <= 0) {
@@ -1261,7 +1217,47 @@ const emailService = {
 
 	async read(c, params, userId) {
 		const { emailIds } = params;
-		await orm(c).update(email).set({ unread: emailConst.unread.READ }).where(and(eq(email.userId, userId), inArray(email.emailId, emailIds)));
+		const unread = params.unread === emailConst.unread.UNREAD ? emailConst.unread.UNREAD : emailConst.unread.READ;
+		await orm(c).update(email).set({ unread }).where(and(
+			eq(email.userId, userId), eq(email.type, emailConst.type.RECEIVE), inArray(email.emailId, emailIds)
+		));
+	},
+
+	userMailFilter(userId, emailIds, state) {
+		const ids = String(emailIds).split(',').map(Number).filter(Number.isSafeInteger);
+		return and(eq(email.userId, userId), eq(email.isDel, state), inArray(email.emailId, ids));
+	},
+
+	async fillMissingSummaries(c, list) {
+		const missing = list.filter(item => item.summary === null);
+		if (!missing.length) return;
+
+		const db = orm(c);
+		const ids = [...new Set(missing.map(item => item.emailId))];
+		const summaries = new Map();
+		const updates = [];
+		const batchSize = 10;
+		for (let offset = 0; offset < ids.length; offset += batchSize) {
+			const rows = await db.select({
+				emailId: email.emailId,
+				summary: email.summary,
+				text: sql`CASE WHEN ${email.summary} IS NULL THEN ${email.text} END`,
+				content: sql`CASE WHEN ${email.summary} IS NULL THEN ${email.content} END`
+			}).from(email).where(inArray(email.emailId, ids.slice(offset, offset + batchSize)));
+
+			for (const row of rows) {
+				const summary = row.summary ?? this.toListText(row);
+				summaries.set(row.emailId, summary);
+				if (row.summary === null) {
+					updates.push(db.update(email).set({ summary })
+						.where(and(eq(email.emailId, row.emailId), isNull(email.summary))));
+				}
+			}
+		}
+		for (const item of missing) item.summary = summaries.get(item.emailId) ?? '';
+		if (!updates.length) return;
+
+		await db.batch(updates);
 	}
 };
 

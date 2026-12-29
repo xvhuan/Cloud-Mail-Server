@@ -71,7 +71,11 @@ http.interceptors.response.use((res) => {
     },
     (error) => {
 
+        if (axios.isCancel(error)) return Promise.reject(error)
         if (error.status === 403) {
+            if (error.config?.url === '/email/send') {
+                return Promise.reject({code: 403, message: error.response?.data?.message || i18n.global.t('noSendPermission')})
+            }
             location.reload();
             return;
         }

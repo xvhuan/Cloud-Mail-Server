@@ -1,10 +1,12 @@
+import folder from '../entity/folder';
+import role from '../entity/role';
 import BizError from '../error/biz-error';
 import accountService from './account-service';
 import orm from '../entity/orm';
 import user from '../entity/user';
 import account from '../entity/account';
-import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
-import { emailConst, isDel, roleConst, settingConst, userConst } from '../const/entity-const';
+import { getTableColumns, and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { isDel, roleConst, settingConst, userConst } from '../const/entity-const';
 import kvConst from '../const/kv-const';
 import KvConst from '../const/kv-const';
 import cryptoUtils from '../utils/crypto-utils';
@@ -27,37 +29,40 @@ import { domainMatchesList } from '../utils/domain-uitls.js';
 const userService = {
 
 	async loginUserInfo(c, userId) {
+		const db = orm(c);
+		const profile = db.select({
+			userId: sql`${user.userId}`.as('profile_id'),
+			email: sql`${user.email}`.as('profile_email'),
+			sendCount: sql`${user.sendCount}`.as('profile_send_count'),
+			type: user.type,
+			account,
+			role: {
+				...getTableColumns(role),
+				name: sql`${role.name}`.as('role_name'),
+				createTime: sql`${role.createTime}`.as('role_create_time'),
+				sort: sql`${role.sort}`.as('role_sort'),
+				userId: sql`${role.userId}`.as('role_user_id')
+			}
+		}).from(user)
+			.leftJoin(account, sql`LOWER(${account.email}) = LOWER(${user.email})`)
+			.leftJoin(role, eq(role.roleId, user.type))
+			.where(and(eq(user.userId, userId), eq(user.isDel, isDel.NORMAL)))
+			.limit(1);
 
-		const userRow = await userService.selectById(c, userId);
-
-		if (!userRow) {
+		const [[info], perms] = await db.batch([profile, permService.userPermKeysQuery(db, userId)]);
+		if (!info?.account) {
 			throw new BizError(t('authExpired'), 401);
 		}
 
-		const [account, roleRow, permKeys] = await Promise.all([
-			accountService.selectByEmailIncludeDel(c, userRow.email),
-			roleService.selectById(c, userRow.type),
-			userRow.email === c.env.admin ? Promise.resolve(['*']) : permService.userPermKeys(c, userId)
-		]);
-
-		const user = {};
-		user.userId = userRow.userId;
-		user.sendCount = userRow.sendCount;
-		user.email = userRow.email;
-		user.account = account;
-		user.name = account.name;
-		user.permKeys = permKeys;
-		user.role = roleRow;
-		user.type = userRow.type;
-
-		if (c.env.admin === userRow.email) {
-			user.role = constant.ADMIN_ROLE
-			user.type = 0;
-		}
-
-		return user;
+		const isAdmin = info.email === c.env.admin;
+		return {
+			...info,
+			name: info.account.name,
+			permKeys: isAdmin ? ['*'] : perms.map(perm => perm.permKey),
+			role: isAdmin ? constant.ADMIN_ROLE : info.role,
+			type: isAdmin ? 0 : info.type
+		};
 	},
-
 
 	async resetPassword(c, params, userId) {
 
@@ -90,9 +95,19 @@ const userService = {
 			.get();
 	},
 
-	async insert(c, params) {
-		const { userId } = await orm(c).insert(user).values({ ...params }).returning().get();
-		return userId;
+	async createUserAccount(c, params, binding) {
+		return c.env.db.transaction(async db => {
+			const store = orm({ env: { db } });
+			const { userId } = await store.insert(user).values(params).returning({ userId: user.userId }).get();
+			await store.insert(account).values({ userId, email: params.email, name: emailUtils.getName(params.email) }).run();
+			if (binding) {
+				const linked = await store.update(oauth).set({ userId })
+					.where(and(eq(oauth.oauthId, binding.oauthId), eq(oauth.userId, binding.userId)))
+					.returning({ oauthId: oauth.oauthId }).get();
+				if (!linked) throw new BizError(t('authExpired'), 401);
+			}
+			return userId;
+		});
 	},
 
 	selectByEmailIncludeDel(c, email) {
@@ -125,6 +140,7 @@ const userService = {
 	async physicsDelete(c, params) {
 		let { userIds } = params;
 		userIds = userIds.split(',').map(Number);
+		await orm(c).delete(folder).where(inArray(folder.userId, userIds)).run();
 		await starService.removeByUserIds(c, userIds);
 		await accountService.physicsDeleteByUserIds(c, userIds);
 		await oauthService.deleteByUserIds(c, userIds);
@@ -172,8 +188,9 @@ const userService = {
 		}
 
 
+		const { password, salt, ...profile } = getTableColumns(user);
 		const query = orm(c).select({
-			...user,
+			...profile,
 			username: oauth.username,
 			trustLevel: oauth.trustLevel,
 			avatar: oauth.avatar,
@@ -189,45 +206,29 @@ const userService = {
 			query.orderBy(desc(user.userId));
 		}
 
-		const list = await query.limit(size).offset(num);
-
-		const { total } = await orm(c)
-			.select({ total: count() })
-			.from(user)
-			.where(and(...conditions)).get();
-		const userIds = list.map(user => user.userId);
-
-		const types = [...new Set(list.map(user => user.type))];
-
-		const [emailCounts, delEmailCounts, sendCounts, delSendCounts, accountCounts, delAccountCounts, roleList] = await Promise.all([
-			emailService.selectUserEmailCountList(c, userIds, emailConst.type.RECEIVE),
-			emailService.selectUserEmailCountList(c, userIds, emailConst.type.RECEIVE, isDel.DELETE),
-			emailService.selectUserEmailCountList(c, userIds, emailConst.type.SEND),
-			emailService.selectUserEmailCountList(c, userIds, emailConst.type.SEND, isDel.DELETE),
-			accountService.selectUserAccountCountList(c, userIds),
-			accountService.selectUserAccountCountList(c, userIds, isDel.DELETE),
-			roleService.selectByIdsHasPermKey(c, types,'email:send')
+		const [list, [{ total }]] = await orm(c).batch([
+			query.limit(size).offset(num),
+			orm(c).select({ total: count() }).from(user).where(and(...conditions))
 		]);
-
-		const receiveMap = Object.fromEntries(emailCounts.map(item => [item.userId, item.count]));
-		const sendMap = Object.fromEntries(sendCounts.map(item => [item.userId, item.count]));
-		const accountMap = Object.fromEntries(accountCounts.map(item => [item.userId, item.count]));
-
-		const delReceiveMap = Object.fromEntries(delEmailCounts.map(item => [item.userId, item.count]));
-		const delSendMap = Object.fromEntries(delSendCounts.map(item => [item.userId, item.count]));
-		const delAccountMap = Object.fromEntries(delAccountCounts.map(item => [item.userId, item.count]));
-
+		if (!list.length) return { list, total };
+		const userIds = list.map(row => row.userId);
+		const types = [...new Set(list.map(row => row.type))];
+		const [mailCounts, accountCounts, roleList] = await Promise.all([
+			emailService.userCounts(c, userIds),
+			accountService.userCounts(c, userIds),
+			roleService.selectByIdsHasPermKey(c, types, 'email:send')
+		]);
+		const mailByUser = new Map(mailCounts.map(row => [row.userId, row]));
+		const accountsByUser = new Map(accountCounts.map(row => [row.userId, row]));
 		for (const user of list) {
-
-			const userId = user.userId;
-
-			user.receiveEmailCount = receiveMap[userId] || 0;
-			user.sendEmailCount = sendMap[userId] || 0;
-			user.accountCount = accountMap[userId] || 0;
-
-			user.delReceiveEmailCount = delReceiveMap[userId] || 0;
-			user.delSendEmailCount = delSendMap[userId] || 0;
-			user.delAccountCount = delAccountMap[userId] || 0;
+			const mail = mailByUser.get(user.userId);
+			const accounts = accountsByUser.get(user.userId);
+			user.receiveEmailCount = mail?.receiveEmailCount ?? 0;
+			user.sendEmailCount = mail?.sendEmailCount ?? 0;
+			user.accountCount = accounts?.accountCount ?? 0;
+			user.delReceiveEmailCount = mail?.delReceiveEmailCount ?? 0;
+			user.delSendEmailCount = mail?.delSendEmailCount ?? 0;
+			user.delAccountCount = accounts?.delAccountCount ?? 0;
 
 			const roleIndex = roleList.findIndex(roleRow => user.type === roleRow.roleId);
 			let sendAction = {};
@@ -328,14 +329,6 @@ const userService = {
 		}).where(eq(user.userId, userId)).run();
 	},
 
-	async updateAllUserType(c, type, curType) {
-		await orm(c)
-			.update(user)
-			.set({ type })
-			.where(eq(user.type, curType))
-			.run();
-	},
-
 	async initAdmin(c) {
 		const email = c.env.admin;
 		const password = c.env.password;
@@ -399,11 +392,10 @@ const userService = {
 
 		const { salt, hash } = await saltHashUtils.hashPassword(password);
 
-		const userId = await userService.insert(c, { email, password: hash, salt, type });
+		const userId = await this.createUserAccount(c, { email, password: hash, salt, type });
 
 		await userService.updateUserInfo(c, userId, true);
 
-		await accountService.insert(c, { userId: userId, email, type, name: emailUtils.getName(email) });
 	},
 
 	async resetDaySendCount(c) {

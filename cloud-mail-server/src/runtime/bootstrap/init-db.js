@@ -36,7 +36,9 @@ INSERT INTO perm (perm_id, name, perm_key, pid, type, sort) VALUES
 (33, '注册密钥', NULL, 0, 1, 5.1),
 (34, '密钥查看', 'reg-key:query', 33, 2, 0),
 (35, '密钥添加', 'reg-key:add', 33, 2, 1),
-(36, '密钥删除', 'reg-key:delete', 33, 2, 2)
+(36, '密钥删除', 'reg-key:delete', 33, 2, 2),
+(37, '文件夹', NULL, 0, 0, 1.1),
+(38, '文件夹添加', 'folder:add', 37, 2, 0)
 ON CONFLICT (perm_id) DO NOTHING;
 `;
 
@@ -51,7 +53,7 @@ ON CONFLICT (role_id) DO NOTHING;
 `;
 
 const ROLE_PERM_SEED_SQL = `
-INSERT INTO role_perm (id, role_id, perm_id) VALUES
+WITH defaults(id, role_id, perm_id) AS (VALUES
 (100, 1, 2),
 (101, 1, 21),
 (102, 1, 22),
@@ -60,8 +62,11 @@ INSERT INTO role_perm (id, role_id, perm_id) VALUES
 (105, 1, 4),
 (106, 1, 5),
 (107, 1, 1),
-(108, 1, 3)
-ON CONFLICT (id) DO NOTHING;
+(108, 1, 3),
+(109, 1, 37),
+(110, 1, 38))
+INSERT INTO role_perm (id, role_id, perm_id)
+SELECT * FROM defaults WHERE NOT EXISTS (SELECT 1 FROM role) AND NOT EXISTS (SELECT 1 FROM role_perm);
 `;
 
 const CREATE_TABLE_SQL = [
@@ -292,8 +297,10 @@ async function ensureSeedData(env) {
 	`).run();
 
 	await env.db.prepare(PERM_SEED_SQL).run();
-	await env.db.prepare(ROLE_SEED_SQL).run();
 	await env.db.prepare(ROLE_PERM_SEED_SQL).run();
+	await env.db.prepare(ROLE_SEED_SQL).run();
+	await env.db.prepare(`SELECT setval(pg_get_serial_sequence('role', 'role_id'), GREATEST((SELECT MAX(role_id) FROM role), (SELECT last_value FROM role_role_id_seq)))`).run();
+	await env.db.prepare(`SELECT setval(pg_get_serial_sequence('role_perm', 'id'), GREATEST((SELECT MAX(id) FROM role_perm), (SELECT last_value FROM role_perm_id_seq)))`).run();
 }
 
 async function ensureExistingColumns(env) {
@@ -315,6 +322,24 @@ async function ensureExistingColumns(env) {
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS google_client_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS google_client_secret TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS google_switch INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS trash_clean_days INTEGER NOT NULL DEFAULT 30`,
+		`ALTER TABLE role ADD COLUMN IF NOT EXISTS folder_count INTEGER NOT NULL DEFAULT 5`,
+		`CREATE TABLE IF NOT EXISTS folder (
+			folder_id SERIAL PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			sort INTEGER NOT NULL DEFAULT 0,
+			create_time TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_folder_user_name ON folder (user_id, LOWER(name))`,
+		`CREATE INDEX IF NOT EXISTS idx_folder_user_sort ON folder (user_id, sort, folder_id)`,
+		`ALTER TABLE email ADD COLUMN IF NOT EXISTS folder_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE email ADD COLUMN IF NOT EXISTS trash_time TIMESTAMP`,
+		`ALTER TABLE email ADD COLUMN IF NOT EXISTS summary TEXT`,
+		`CREATE INDEX IF NOT EXISTS idx_email_folder ON email (user_id, folder_id, is_del, email_id) WHERE folder_id > 0`,
+		`CREATE INDEX IF NOT EXISTS idx_email_trash_created ON email (user_id, create_time, email_id) WHERE is_del = 2`,
+		`CREATE INDEX IF NOT EXISTS idx_email_trash_expiry ON email (trash_time) WHERE is_del = 2`,
+		`CREATE INDEX IF NOT EXISTS idx_role_perm_role ON role_perm (role_id)`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS auto_clean_days INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS auto_clean_exclude TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE setting ADD COLUMN IF NOT EXISTS webhook_url TEXT NOT NULL DEFAULT ''`,
@@ -357,12 +382,26 @@ function toContext(env) {
 export async function bootstrapDatabase(target) {
 	const env = target?.env || target;
 
-	for (const sql of CREATE_TABLE_SQL) {
-		await env.db.prepare(sql).run();
-	}
-
-	await ensureExistingColumns(env);
-	await ensureSeedData(env);
+	await env.db.transaction(async db => {
+		await db.prepare("SELECT pg_advisory_xact_lock(hashtext('cloud-mail:bootstrap'))").run();
+		for (const sql of CREATE_TABLE_SQL) {
+			await db.prepare(sql).run();
+		}
+		const needsSentBackfill = await db.prepare(`
+			SELECT NOT EXISTS (
+				SELECT 1 FROM pg_attribute WHERE attrelid = 'email'::regclass AND attname = 'summary' AND NOT attisdropped
+			) AS needed
+		`).first('needed');
+		await ensureExistingColumns({ db });
+		await ensureSeedData({ db });
+		if (needsSentBackfill) await db.prepare(`UPDATE email SET unread = 1,
+			sender_email = COALESCE(NULLIF(sender_email, ''), send_email, ''),
+			to_email = COALESCE(NULLIF(to_email, ''), (
+				SELECT string_agg(COALESCE(entry->>'address', entry #>> '{}'), ', ')
+				FROM json_array_elements(CASE WHEN recipient IS JSON ARRAY THEN recipient::json ELSE '[]'::json END) entry
+			), '')
+			WHERE type = 1 AND (unread = 0 OR sender_email = '' OR to_email = '')`).run();
+	});
 	await userService.initAdmin(toContext(env));
 	await settingService.refresh(toContext(env));
 }

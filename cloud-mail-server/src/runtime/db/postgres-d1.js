@@ -202,19 +202,26 @@ class PostgresD1Database {
 			return [];
 		}
 
-		const client = await this.pool.connect();
-		try {
-			await client.query('BEGIN');
+		return this.transaction(async db => {
 			const results = [];
 			for (const stmt of statements) {
 				const prepared = stmt instanceof PostgresD1PreparedStatement ? stmt : this.prepare(String(stmt));
-				const res = await prepared._query(client);
+				const res = await prepared._query(db.pool);
 				results.push({
 					success: true,
 					meta: { changes: res.rowCount || 0 },
 					results: res.rows || []
 				});
 			}
+			return results;
+		});
+	}
+
+	async transaction(work) {
+		const client = await this.pool.connect();
+		try {
+			await client.query('BEGIN');
+			const results = await work(new PostgresD1Database(client));
 			await client.query('COMMIT');
 			return results;
 		} catch (error) {

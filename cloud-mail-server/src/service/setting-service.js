@@ -103,7 +103,7 @@ const settingService = {
 
 		let setting = await c.env.kv.get(KvConst.SETTING, { type: 'json' });
 
-		if (setting?.blackSubject === undefined) {
+		if (setting?.trashCleanDays === undefined) {
 			const dbSetting = await orm(c).select().from(settingEntity).get();
 			if (!dbSetting) {
 				throw new BizError('数据库未初始化 Database not initialized.');
@@ -182,6 +182,10 @@ const settingService = {
 	},
 
 	async set(c, params) {
+		const days = params.trashCleanDays;
+		if (days !== undefined && (!Number.isSafeInteger(days) || days < 0 || days > 3650)) {
+			throw new BizError(t('invalidTrashCleanDays'));
+		}
 		const settingData = await this.query(c);
 		for (const key of ['tgBotToken', 'permanentToken', 'smtpAuthPass', 'linuxdoClientSecret', 'googleClientSecret', 'githubClientSecret', 'webhookSecret']) {
 			if (params[key] === null || params[key]?.endsWith('******')) delete params[key];
@@ -291,6 +295,7 @@ const settingService = {
 
 		return {
 			register: settingRow.register,
+			trashCleanDays: settingRow.trashCleanDays,
 			title: settingRow.title,
 			manyEmail: settingRow.manyEmail,
 			addEmail: settingRow.addEmail,
